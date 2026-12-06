@@ -30,6 +30,9 @@ pub struct LandClassifier {
     coast_rings: Vec<Ring>,
     /// Spatial index over every segment of every ring in `coast_rings`.
     coast_segs: RTree<CoastSeg>,
+    /// Spatial index over every segment of every ring in `island_rings`, for
+    /// exact segment crossing tests.
+    island_segs: RTree<CoastSeg>,
     /// Segments of every carved corridor, for the "is this explicit water"
     /// test. Empty when there is no waterways.geojson.
     corridor_segs: RTree<CorridorSeg>,
@@ -40,6 +43,8 @@ pub struct CorridorSeg {
     pub a: [f64; 2],
     pub b: [f64; 2],
     pub half_width_deg_lat: f64,
+    /// The half-width the corridor file declares, without the raster padding.
+    pub declared_half_width_deg_lat: f64,
     min_lon: f64,
     min_lat: f64,
     max_lon: f64,
@@ -141,6 +146,7 @@ impl LandClassifier {
         // Continental rings, indexed per segment for ray casting.
         let mut coast_rings: Vec<Ring> = Vec::new();
         let mut coast_entries: Vec<CoastSeg> = Vec::new();
+        let mut island_seg_entries: Vec<CoastSeg> = Vec::new();
 
         for feature in &geojson.features {
             let polygon_groups = match &feature.geometry {
@@ -170,6 +176,17 @@ impl LandClassifier {
                     // Keep island-scale rings for precise point-in-polygon tests.
                     if (max_lon - min_lon).max(max_lat - min_lat) <= ISLAND_MAX_DEG {
                         let ring_idx = island_rings.len();
+                        for i in 0..ring_coords.len() - 1 {
+                            let (a, b) = (ring_coords[i], ring_coords[i + 1]);
+                            island_seg_entries.push(CoastSeg {
+                                ring_idx: ring_idx as u32,
+                                i: i as u32,
+                                min_lon: a[0].min(b[0]),
+                                min_lat: a[1].min(b[1]),
+                                max_lon: a[0].max(b[0]),
+                                max_lat: a[1].max(b[1]),
+                            });
+                        }
                         island_rings.push(ring_coords.clone());
                         island_entries.push(IslandRing { ring_idx, min_lon, min_lat, max_lon, max_lat });
                     } else {
@@ -199,6 +216,7 @@ impl LandClassifier {
         let island_tree = RTree::bulk_load(island_entries);
         let coast_seg_count = coast_entries.len();
         let coast_segs = RTree::bulk_load(coast_entries);
+        let island_segs = RTree::bulk_load(island_seg_entries);
 
         // Navigable corridors the polygons do not model. Looked up next to the
         // land file so `generate` and `serve` always agree on them.
@@ -249,6 +267,7 @@ impl LandClassifier {
                 corridor_entries.push(CorridorSeg {
                     a, b,
                     half_width_deg_lat: hw,
+                    declared_half_width_deg_lat: w.half_width_km / 111.0,
                     min_lon: a[0].min(b[0]) - hw * 4.0,
                     min_lat: a[1].min(b[1]) - hw,
                     max_lon: a[0].max(b[0]) + hw * 4.0,
@@ -264,7 +283,8 @@ impl LandClassifier {
             coast_rings.len(), coast_seg_count
         );
         Ok(LandClassifier {
-            tree, raster, island_rings, island_tree, coast_rings, coast_segs, corridor_segs,
+            tree, raster, island_rings, island_tree, coast_rings, coast_segs, island_segs,
+            corridor_segs,
         })
     }
 
@@ -424,6 +444,10 @@ impl LandClassifier {
     /// True if the point lies inside a carved corridor, i.e. water we declared
     /// navigable even though the land polygons disagree.
     pub fn in_corridor(&self, lon: f64, lat: f64) -> bool {
+        self.in_corridor_width(lon, lat, false)
+    }
+
+    fn in_corridor_width(&self, lon: f64, lat: f64, declared: bool) -> bool {
         let env = AABB::from_corners([lon, lat], [lon, lat]);
         for seg in self.corridor_segs.locate_in_envelope_intersecting(&env) {
             // Distance in degrees, with longitude scaled by cos(lat) so the
@@ -435,7 +459,8 @@ impl LandClassifier {
             let len2 = dx * dx + dy * dy;
             let t = if len2 == 0.0 { 0.0 } else { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) };
             let (qx, qy) = (px - t * dx, py - t * dy);
-            if (qx * qx + qy * qy).sqrt() <= seg.half_width_deg_lat {
+            let hw = if declared { seg.declared_half_width_deg_lat } else { seg.half_width_deg_lat };
+            if (qx * qx + qy * qy).sqrt() <= hw {
                 return true;
             }
         }
@@ -484,12 +509,17 @@ impl LandClassifier {
     /// continental coasts) and cheap. Holes cancel exterior rings via the shared
     /// even-odd toggle, matching the raster fill.
     pub fn is_land_precise(&self, lon: f64, lat: f64) -> bool {
+        let lon = wrap_lon(lon);
         // A carved corridor is water by decree. Exact ring geometry would say
         // land here (rivers are land in the source polygons), so this has to be
         // checked before anything else or port connectors up a river fail.
         if self.in_corridor(lon, lat) {
             return false;
         }
+        self.in_polygons(lon, lat)
+    }
+
+    fn in_polygons(&self, lon: f64, lat: f64) -> bool {
         let envelope = AABB::from_corners([lon, lat], [lon, lat]);
         let mut inside = false;
         let mut tested_any = false;
@@ -540,6 +570,160 @@ impl LandClassifier {
         }
     }
 
+    /// The stretches of the straight segment `a`→`b` that lie on land, as
+    /// fractions `(t0, t1)` of the way from `a` to `b`, in order. Exact: built
+    /// from the segment's crossings with every ring edge plus one containment
+    /// test at `a`, so a 50m causeway counts the same as a continent. Corridor
+    /// water is not land. Longitudes may be unwrapped past ±180.
+    pub fn land_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
+        self.runs(a, b, false)
+    }
+
+    /// True if the segment `a`→`b` passes near a carved corridor.
+    pub fn near_corridor(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        self.overlaps_corridor_wrapped(a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]))
+    }
+
+    /// Length in km of the segment `a`→`b` that lies inside the land polygons,
+    /// counting corridor water as land.
+    pub fn polygon_land_km(&self, a: [f64; 2], b: [f64; 2]) -> f64 {
+        let (min_lon, max_lon) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (min_lat, max_lat) = (a[1].min(b[1]), a[1].max(b[1]));
+        if !self.overlaps_land(min_lon, min_lat, max_lon, max_lat) {
+            return 0.0;
+        }
+        let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
+        self.polygon_runs(a, b).iter().map(|(t0, t1)| (t1 - t0) * total).sum()
+    }
+
+    fn runs(&self, a: [f64; 2], b: [f64; 2], declared: bool) -> Vec<(f64, f64)> {
+        let (min_lon, max_lon) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (min_lat, max_lat) = (a[1].min(b[1]), a[1].max(b[1]));
+        let near_corridor = self.overlaps_corridor_wrapped(min_lon, min_lat, max_lon, max_lat);
+        if !near_corridor && !self.overlaps_land(min_lon, min_lat, max_lon, max_lat) {
+            return Vec::new();
+        }
+        let mut runs = self.polygon_runs(a, b);
+        if near_corridor && !runs.is_empty() {
+            runs = self.subtract_corridors(a, b, &runs, declared);
+        }
+        runs
+    }
+
+    fn polygon_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
+        let crossings = self.ring_crossings(a, b);
+        let mut on_land = self.in_polygons(wrap_lon(a[0]), a[1]);
+        let mut runs = Vec::new();
+        let mut start = 0.0;
+        for &t in crossings.iter().chain(std::iter::once(&1.0)) {
+            if on_land && t > start {
+                runs.push((start, t));
+            }
+            on_land = !on_land;
+            start = t;
+        }
+        runs
+    }
+
+    /// True when the straight segment `a`→`b` touches no land at all.
+    pub fn segment_clear(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        self.land_runs(a, b).is_empty()
+    }
+
+    /// True when the segment `a`→`b` is in water except for a berth at either
+    /// end: a port pin sits on its quay, so the land run that starts at a
+    /// flagged end may be up to `berth_km` long. Any other land, such as a
+    /// mole the line crosses after leaving the quay, fails it.
+    pub fn segment_clear_from_berths(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        a_berth: bool,
+        b_berth: bool,
+        berth_km: f64,
+    ) -> bool {
+        berths_only(&self.runs(a, b, false), a, b, a_berth, b_berth, berth_km)
+    }
+
+    /// `segment_clear_from_berths` for a line that will be drawn. Corridors
+    /// count only at their declared width: the raster padding is there so the
+    /// graph forms cells along a corridor, and a straight line through it cuts
+    /// the bends of the fjord or river the corridor follows.
+    pub fn drawn_segment_clear(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        a_berth: bool,
+        b_berth: bool,
+        berth_km: f64,
+    ) -> bool {
+        berths_only(&self.runs(a, b, true), a, b, a_berth, b_berth, berth_km)
+    }
+
+    fn ring_crossings(&self, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
+        const CHUNK_DEG: f64 = 0.25;
+        let mut out = Vec::new();
+        for (pa, pb, t0, t1) in planar_pieces(a, b) {
+            let span = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
+            let chunks = ((span / CHUNK_DEG).ceil() as usize).max(1);
+            for c in 0..chunks {
+                let (u0, u1) = (c as f64 / chunks as f64, (c + 1) as f64 / chunks as f64);
+                let ca = lerp(pa, pb, u0);
+                let cb = lerp(pa, pb, u1);
+                let env = AABB::from_corners(
+                    [ca[0].min(cb[0]), ca[1].min(cb[1])],
+                    [ca[0].max(cb[0]), ca[1].max(cb[1])],
+                );
+                let coast = self.coast_segs.locate_in_envelope_intersecting(&env)
+                    .map(|e| &self.coast_rings[e.ring_idx as usize][e.i as usize..e.i as usize + 2]);
+                let island = self.island_segs.locate_in_envelope_intersecting(&env)
+                    .map(|e| &self.island_rings[e.ring_idx as usize][e.i as usize..e.i as usize + 2]);
+                for edge in coast.chain(island) {
+                    if let Some(u) = crossing(pa, pb, edge[0], edge[1]) {
+                        out.push(t0 + u * (t1 - t0));
+                    }
+                }
+            }
+        }
+        out.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+        out.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
+        out
+    }
+
+    fn subtract_corridors(&self, a: [f64; 2], b: [f64; 2], runs: &[(f64, f64)], declared: bool) -> Vec<(f64, f64)> {
+        const STEP_KM: f64 = 0.025;
+        let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]).max(1e-9);
+        let mut out = Vec::new();
+        for &(t0, t1) in runs {
+            let n = (((t1 - t0) * total / STEP_KM).ceil() as usize).max(1);
+            let mut open: Option<f64> = None;
+            for i in 0..=n {
+                let t = t0 + (t1 - t0) * i as f64 / n as f64;
+                let p = lerp(a, b, t);
+                let land = !self.in_corridor_width(wrap_lon(p[0]), p[1], declared);
+                match (land, open) {
+                    (true, None) => open = Some(t),
+                    (false, Some(s)) => {
+                        out.push((s, t));
+                        open = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = open {
+                out.push((s, t1));
+            }
+        }
+        out
+    }
+
+    fn overlaps_corridor_wrapped(&self, min_lon: f64, min_lat: f64, max_lon: f64, max_lat: f64) -> bool {
+        let shift = ((min_lon + 180.0) / 360.0).floor() * 360.0;
+        let (min_lon, max_lon) = (min_lon - shift, max_lon - shift);
+        self.overlaps_corridor(min_lon, min_lat, max_lon.min(180.0), max_lat)
+            || (max_lon > 180.0 && self.overlaps_corridor(-180.0, min_lat, max_lon - 360.0, max_lat))
+    }
+
     /// True if a *small* (island-scale) land ring intersects the cell — i.e. a
     /// ring whose own bounding box is at most `max_feature_deg` across. Used by
     /// the quadtree to force subdivision around small islands (e.g. Bermuda)
@@ -560,6 +744,56 @@ impl LandClassifier {
     }
 }
 
+#[inline]
+fn wrap_lon(lon: f64) -> f64 {
+    (lon + 180.0).rem_euclid(360.0) - 180.0
+}
+
+fn berths_only(runs: &[(f64, f64)], a: [f64; 2], b: [f64; 2], a_berth: bool, b_berth: bool, berth_km: f64) -> bool {
+    if runs.is_empty() {
+        return true;
+    }
+    let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
+    let berth_t = if total > 0.0 { berth_km / total } else { 1.0 };
+    runs.iter().all(|&(t0, t1)| {
+        (a_berth && t0 <= 0.0 && t1 <= berth_t) || (b_berth && t1 >= 1.0 && t0 >= 1.0 - berth_t)
+    })
+}
+
+#[inline]
+fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
+    [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+}
+
+fn planar_pieces(a: [f64; 2], b: [f64; 2]) -> Vec<([f64; 2], [f64; 2], f64, f64)> {
+    let shift = wrap_lon(a[0]) - a[0];
+    let (pa, pb) = ([a[0] + shift, a[1]], [b[0] + shift, b[1]]);
+    let edge = if pb[0] > 180.0 { 180.0 } else if pb[0] < -180.0 { -180.0 } else {
+        return vec![(pa, pb, 0.0, 1.0)];
+    };
+    let t = (edge - pa[0]) / (pb[0] - pa[0]);
+    let mid = lerp(pa, pb, t);
+    let wrap = if edge > 0.0 { -360.0 } else { 360.0 };
+    vec![
+        (pa, mid, 0.0, t),
+        ([mid[0] + wrap, mid[1]], [pb[0] + wrap, pb[1]], t, 1.0),
+    ]
+}
+
+#[inline]
+fn crossing(p: [f64; 2], q: [f64; 2], r0: [f64; 2], r1: [f64; 2]) -> Option<f64> {
+    let (rx, ry) = (q[0] - p[0], q[1] - p[1]);
+    let (sx, sy) = (r1[0] - r0[0], r1[1] - r0[1]);
+    let denom = rx * sy - ry * sx;
+    if denom.abs() < 1e-18 {
+        return None;
+    }
+    let (wx, wy) = (r0[0] - p[0], r0[1] - p[1]);
+    let t = (wx * sy - wy * sx) / denom;
+    let u = (wx * ry - wy * rx) / denom;
+    ((0.0..=1.0).contains(&t) && (0.0..1.0).contains(&u)).then_some(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,6 +805,89 @@ mod tests {
         fs::write(&path, contents).unwrap();
         let _ = fs::remove_file(format!("{}.raster", path.to_str().unwrap()));
         path.to_str().unwrap().to_string()
+    }
+
+    fn fixture(dir: &str, land: &str, ways: Option<&str>) -> LandClassifier {
+        let mut d = std::env::temp_dir();
+        d.push(dir);
+        fs::create_dir_all(&d).unwrap();
+        let land_path = d.join("land.geojson.json");
+        fs::write(&land_path, land).unwrap();
+        let _ = fs::remove_file(d.join("land.geojson.json.raster"));
+        let ways_path = d.join("waterways.geojson");
+        match ways {
+            Some(w) => fs::write(&ways_path, w).unwrap(),
+            None => { let _ = fs::remove_file(&ways_path); }
+        }
+        LandClassifier::load(land_path.to_str().unwrap()).unwrap()
+    }
+
+    const THIN_ISLAND: &str = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+        [[[10.0,10.0],[10.002,10.0],[10.002,10.5],[10.0,10.5],[10.0,10.0]]]}}]}"#;
+
+    #[test]
+    fn land_runs_find_an_island_narrower_than_the_raster() {
+        let c = fixture("land_runs_thin", THIN_ISLAND, None);
+        let runs = c.land_runs([9.9, 10.25], [10.1, 10.25]);
+        assert_eq!(runs.len(), 1, "one crossing of a 200m island: {runs:?}");
+        let (t0, t1) = runs[0];
+        assert!((t0 - 0.5).abs() < 1e-6 && (t1 - 0.51).abs() < 1e-6, "{runs:?}");
+        assert!(!c.segment_clear([9.9, 10.25], [10.1, 10.25]));
+        assert!(c.segment_clear([9.9, 10.25], [9.99, 10.4]), "stays west of the island");
+        assert!(c.segment_clear([9.9, 10.6], [10.1, 10.6]), "passes north of it");
+    }
+
+    #[test]
+    fn land_runs_start_at_a_pin_on_land() {
+        let c = fixture("land_runs_pin", THIN_ISLAND, None);
+        let runs = c.land_runs([10.001, 10.25], [10.1, 10.25]);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, 0.0, "run starts at the pin: {runs:?}");
+    }
+
+    #[test]
+    fn berth_exemption_covers_the_quay_but_not_a_mole_beyond_it() {
+        let quay_and_mole = r#"{"features":[
+            {"geometry":{"type":"Polygon","coordinates":[[[10.0,10.0],[10.002,10.0],[10.002,10.5],[10.0,10.5],[10.0,10.0]]]}},
+            {"geometry":{"type":"Polygon","coordinates":[[[10.01,10.0],[10.011,10.0],[10.011,10.5],[10.01,10.5],[10.01,10.0]]]}}
+        ]}"#;
+        let c = fixture("berth_mole", quay_and_mole, None);
+        let pin = [10.0015, 10.25];
+        assert!(c.segment_clear_from_berths(pin, [10.008, 10.25], true, false, 0.6),
+            "leaving the quay into the basin is fine");
+        assert!(!c.segment_clear_from_berths(pin, [10.05, 10.25], true, false, 0.6),
+            "crossing the mole after the basin is not");
+        assert!(!c.segment_clear_from_berths(pin, [10.008, 10.25], false, false, 0.6),
+            "without the berth flag the quay itself is land");
+        assert!(c.segment_clear_from_berths([10.008, 10.25], pin, false, true, 0.6),
+            "the exemption works at the far end too");
+        let inland = [10.0015, 10.25];
+        assert!(!c.segment_clear_from_berths(inland, [9.9, 10.25], true, false, 0.05),
+            "a quay run longer than the berth allowance fails");
+    }
+
+    #[test]
+    fn corridor_water_is_not_land_but_leaving_the_corridor_is() {
+        let block = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[20.0,20.0],[21.0,20.0],[21.0,21.0],[20.0,21.0],[20.0,20.0]]]}}]}"#;
+        let river = r#"{"features":[{"properties":{"name":"river","halfWidthKm":0.3},
+            "geometry":{"type":"LineString","coordinates":[[19.9,20.5],[20.5,20.5]]}}]}"#;
+        let c = fixture("land_runs_corridor", block, Some(river));
+        assert!(c.segment_clear([19.9, 20.5], [20.45, 20.5]), "up the river");
+        let runs = c.land_runs([19.9, 20.5], [20.8, 20.5]);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(runs[0].0 > 0.6 && runs[0].1 == 1.0, "land starts past the corridor head: {runs:?}");
+        assert!(!c.segment_clear([20.2, 20.5], [20.2, 20.9]), "leaving the corridor sideways");
+    }
+
+    #[test]
+    fn land_runs_handle_unwrapped_longitudes() {
+        let fiji = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[-179.9,-17.0],[-179.8,-17.0],[-179.8,-16.0],[-179.9,-16.0],[-179.9,-17.0]]]}}]}"#;
+        let c = fixture("land_runs_wrap", fiji, None);
+        assert!(!c.segment_clear([179.5, -16.5], [180.5, -16.5]), "crosses the island over the seam");
+        assert!(!c.segment_clear([-180.5, -16.5], [-179.5, -16.5]));
+        assert!(c.segment_clear([179.5, -16.5], [180.05, -16.5]), "stops short of it");
     }
 
     #[test]
