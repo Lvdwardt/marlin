@@ -1,4 +1,4 @@
-# 🌊 Sea Router
+# 🌊 Marlin
 
 Generates realistic-looking maritime routes between any two ports on Earth for display on maps. Routes avoid land, traverse canals (Suez, Panama, Corinth), and produce smooth, map-ready GeoJSON polylines.
 
@@ -29,10 +29,10 @@ The server will automatically use the OSM file if present, falling back to Natur
 cd rust && cargo build --release
 
 # Generate the routing graph (one-time, ~5 min for depth 16)
-./target/release/sea-router-rs generate 16 ../data
+./target/release/marlin generate 16 ../data
 
 # Start the server
-./target/release/sea-router-rs serve ../data
+./target/release/marlin serve ../data
 ```
 
 Open http://localhost:3001/viewer to visualize routes.
@@ -191,10 +191,10 @@ Depth 16 graph (~5.3M nodes, ~8.1M edges):
 
 ```bash
 # Build image (generates graph during build)
-docker build -t sea-router .
+docker build -t marlin .
 
 # Run
-docker run -p 3001:3001 sea-router
+docker run -p 3001:3001 marlin
 ```
 
 > **Note:** The build downloads OSM land polygons (~873MB) and generates the routing graph during the image build. If you have `data/osm_land_simplified.geojson.json` locally, it'll use that instead (faster rebuild).

@@ -39,7 +39,7 @@ jobs:
             rust/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
 
-      - name: Build sea-router binary
+      - name: Build marlin binary
         run: cd rust && cargo build --release
 
       - name: Fetch cached land data from release
@@ -61,7 +61,7 @@ jobs:
       - name: Generate routing graph
         run: |
           mkdir -p data/graph
-          ./rust/target/release/sea-router-rs generate ${{ inputs.depth || '16' }} data
+          ./rust/target/release/marlin generate ${{ inputs.depth || '16' }} data
           echo "Graph: $(du -sh data/graph/sea-graph.json | cut -f1)"
 
       - name: Compress graph

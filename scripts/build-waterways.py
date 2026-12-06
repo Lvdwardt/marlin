@@ -46,7 +46,7 @@ class Land:
             blob = f.read()
         magic, version, wcount, fp = struct.unpack_from("<QIIQ", blob, 0)
         if magic != self.MAGIC:
-            raise SystemExit(f"{raster_path}: not a sea-router raster")
+            raise SystemExit(f"{raster_path}: not a marlin raster")
         if version != self.VERSION:
             raise SystemExit(f"{raster_path}: raster version {version}, expected {self.VERSION}")
         if fp != 0:
@@ -246,7 +246,7 @@ def main():
     ap.add_argument("--manual", default=os.path.join(root, "data/waterways-manual.geojson"),
                     help="hand-drawn corridors; these win over everything")
     ap.add_argument("--channels", default=os.path.join(root, "data/waterways-channels.geojson"),
-                    help="output of `sea-router-rs find-channels`; wins over generated")
+                    help="output of `marlin find-channels`; wins over generated")
     ap.add_argument("--scan-km", type=float, default=3.0)
     # A straight line is only safe across a small sealed harbour. Anything
     # longer has to follow a river, or it cuts across whatever land lies between.

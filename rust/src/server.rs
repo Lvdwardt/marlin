@@ -12,7 +12,7 @@ use tower_http::cors::CorsLayer;
 
 use crate::graph::Graph;
 use crate::land::LandClassifier;
-use crate::router::Router as SeaRouter;
+use crate::router::Router as MarlinRouter;
 use crate::los::{self, can_skip};
 
 pub struct AppState {
@@ -20,7 +20,7 @@ pub struct AppState {
     pub classifier: LandClassifier,
     pub viewer_path: String,
     /// Reusable A* scratch buffers — avoids 68MB alloc per request.
-    pub router: Mutex<SeaRouter>,
+    pub router: Mutex<MarlinRouter>,
 }
 
 #[derive(Deserialize)]
@@ -124,7 +124,7 @@ pub struct RoutedPath {
 pub fn route_pipeline(
     graph: &Graph,
     classifier: &LandClassifier,
-    router: &mut SeaRouter,
+    router: &mut MarlinRouter,
     from: [f64; 2],
     to: [f64; 2],
     penalty: f32,
