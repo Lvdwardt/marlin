@@ -1,6 +1,6 @@
 # 🌊 Marlin
 
-Generates realistic-looking maritime routes between any two ports on Earth for display on maps. Routes avoid land, traverse canals (Suez, Panama, Corinth), and produce smooth, map-ready GeoJSON polylines.
+Generates realistic-looking maritime routes between any two ports on Earth for display on maps. Routes avoid land, traverse canals (Suez, Panama), and produce smooth, map-ready GeoJSON polylines.
 
 ## Prerequisites
 
@@ -41,13 +41,20 @@ Open http://localhost:3001/viewer to visualize routes.
 
 ### `GET /route?from=lon,lat&to=lon,lat`
 
-Find a route between two points. Optional `penalty` parameter (default: 5.0) controls coastal avoidance.
+Find a route between two points. Optional `penalty` (default 5.0) is the cost
+multiplier for edges in the tightest coastal cells (depth ratio above 0.8);
+higher values keep routes off the coast in narrow water without pushing them
+offshore around every headland.
 
 ```bash
 curl "http://localhost:3001/route?from=-1.4,50.9&to=2.17,41.38&penalty=8"
 ```
 
 Returns GeoJSON FeatureCollection with `raw`, `los` (line-of-sight simplified), and `final` (smoothed) paths.
+`distanceKm` is the geodesic length of the `final` line.
+
+Pass `geometry=final` to get only the `final` feature, carrying the summary
+properties. `geometry=all` (the default) keeps the three-feature response.
 
 ### `POST /route/multi`
 
@@ -58,6 +65,12 @@ curl -X POST http://localhost:3001/route/multi \
   -H "Content-Type: application/json" \
   -d '{"ports": [[-1.4, 50.9], [2.17, 41.38], [12.5, 41.9]], "penalty": 8}'
 ```
+
+Takes `"geometry": "final"` the same way.
+
+Requests run in parallel on a pool of routers, one per thread. `MARLIN_ROUTERS`
+sets the pool size (default: CPU count, at most 4); each router holds 16
+bytes of scratch per graph node, about 120MB on the depth-16 graph.
 
 ## Waterway corridors
 
@@ -153,7 +166,7 @@ cd rust && cargo run --release -- audit
 │  Coarsening (merge open-ocean cells)        │
 │  ↓                                          │
 │  Adjacency graph (CSR format)               │
-│  + Canal waypoints (Suez, Panama, Corinth)  │
+│  + Canal waypoints (Suez, Panama)           │
 │  + One node per port, linked over open water│
 │  ↓                                          │
 │  A* pathfinding + coastal penalty           │
@@ -171,11 +184,15 @@ cd rust && cargo run --release -- audit
 - **Lazy raster cache** — `is_land()` becomes O(1) after first query per cell
 - **Douglas-Peucker compression** — reduces raw A* paths by 50%+
 - **Segmented bbox rejection** — skips open-ocean LOS checks entirely
-- **Canal injection** — manual waypoints for Suez, Panama, and Corinth canals
+- **Canal injection** — manual waypoints for the Suez and Panama canals
 - **Port nodes** — every port is a graph node, so routes start at the berth
 - **Exact land test below 2.2km** — the quadtree uses ring geometry, not the
   raster, once cells are smaller than a raster cell; that is what resolves the
   Bosphorus and the Norwegian fjords
+- **Exact segment test** — graph edges, port links, bridges, simplification and
+  smoothing test each segment against the ring edges, so an island or mole
+  narrower than a raster cell still blocks it. A port link may leave the quay
+  over up to 1km of land and no more
 
 ## Performance
 

@@ -216,14 +216,14 @@ fn make_feature(coords: Vec<[f64; 2]>, name: &str, color: &str, props: serde_jso
     }
 }
 
-fn wants_final_only(geometry: Option<&str>) -> Result<bool, Response> {
+fn wants_final_only(geometry: Option<&str>) -> Result<bool, Box<Response>> {
     match geometry {
         None | Some("all") => Ok(false),
         Some("final") => Ok(true),
         Some(other) => Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": format!("Unknown geometry {other:?}, expected all or final")})),
-        ).into_response()),
+        ).into_response().into()),
     }
 }
 
@@ -269,7 +269,7 @@ async fn route_handler(
     }
     let final_only = match wants_final_only(params.geometry.as_deref()) {
         Ok(f) => f,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     let penalty = params.penalty.unwrap_or(DEFAULT_PENALTY);
@@ -363,7 +363,7 @@ async fn multi_route_handler(
     }
     let final_only = match wants_final_only(body.geometry.as_deref()) {
         Ok(f) => f,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     let penalty = body.penalty.unwrap_or(DEFAULT_PENALTY);
