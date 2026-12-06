@@ -1,26 +1,46 @@
-#!/usr/bin/env python3
-"""Generate data/waterways.geojson: navigable corridors the land polygons omit.
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["shapely>=2", "numpy", "scipy", "scikit-image", "pillow", "mapbox-vector-tile"]
+# ///
+"""Build data/waterways.geojson: navigable corridors the land polygons omit.
 
 OSM land polygons are derived from the coastline, and the simplified set the
 router uses also closes estuaries and harbours. Ports above that line (Hamburg
 on the Elbe, Manaus on the Amazon, Sydney inside its harbour) end up with no
 water anywhere near them, so no graph forms and routes never reach the pin.
 
-Each corridor is a LineString from the port out to real water. Long ones follow
-a Natural Earth river centerline downstream to its mouth; short ones cut
-straight across a sealed harbour. The router paints them into the land raster
-as water, so the quadtree builds ordinary cells along them.
+The output merges three sources, in precedence order: hand-curated corridors
+(waterways-manual.geojson), channels found by `marlin find-channels`
+(waterways-channels.geojson), and corridors generated here for every other
+port the raster cannot see water from.
 
 Usage:
-    python3 scripts/build-waterways.py [--land PATH] [--rivers PATH] [--out PATH]
+    uv run scripts/build-waterways.py               # re-splice manual + channels, keep generated, check
+    uv run scripts/build-waterways.py --regenerate  # also regenerate the port corridors
+    uv run scripts/build-waterways.py --check       # only check the current file
 
-Rivers come from Natural Earth 10m rivers + lake centerlines (public domain):
-    https://naciscdn.org/naturalearth/10m/physical/ne_10m_rivers_lake_centerlines.zip
-    ogr2ogr -f GeoJSON ne_rivers.geojson ne_10m_rivers_lake_centerlines.shp
+Every corridor is checked against real OSM water (see osm_water.py) and the
+script exits non-zero if one crosses more than `--max-land-km` of land. A
+feature may raise its own limit with a `landOkKm` property, for a lock or dam
+the water polygons stop at.
+
+`--regenerate` needs the router's land raster built without any corridors and
+the Natural Earth river centerlines. Both are built or downloaded once into
+data/.cache/ (the raster by running `marlin generate 1` on a corridor-free copy
+of the land data, so build the binary first).
 """
-import argparse, json, math, os, struct, sys
+import argparse, json, math, os, struct, subprocess, sys, urllib.request
 from collections import defaultdict
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import osm_water  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CACHE = os.path.join(ROOT, "data", ".cache")
+NE_RIVERS = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
+             "master/geojson/ne_10m_rivers_lake_centerlines.geojson")
+GENERATED_KINDS = ("river", "harbour")
 RASTER_CELL = 0.02
 RASTER_COLS = int(360.0 / RASTER_CELL)
 RASTER_ROWS = int(180.0 / RASTER_CELL)
@@ -235,104 +255,150 @@ def simplify(points, tol_deg=0.004):
     return [p for p, k in zip(points, keep) if k]
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ap.add_argument("--raster", default="/tmp/nocorridor/osm_land_simplified.geojson.json.raster",
-                    help="land raster built WITHOUT waterways.geojson present")
-    ap.add_argument("--rivers", default="/tmp/ne_rivers.geojson")
-    ap.add_argument("--ports", default=os.path.join(root, "rust/tests/fixtures/ports.json"))
-    ap.add_argument("--out", default=os.path.join(root, "data/waterways.geojson"))
-    ap.add_argument("--manual", default=os.path.join(root, "data/waterways-manual.geojson"),
-                    help="hand-drawn corridors; these win over everything")
-    ap.add_argument("--channels", default=os.path.join(root, "data/waterways-channels.geojson"),
-                    help="output of `marlin find-channels`; wins over generated")
-    ap.add_argument("--scan-km", type=float, default=3.0)
-    # A straight line is only safe across a small sealed harbour. Anything
-    # longer has to follow a river, or it cuts across whatever land lies between.
-    ap.add_argument("--harbour-max-km", type=float, default=12.0)
-    ap.add_argument("--attach-km", type=float, default=25.0)
-    args = ap.parse_args()
 
-    print("loading land raster…", file=sys.stderr)
-    land = Land(args.raster)
-    rivers = load_rivers(args.rivers)
-    ports = json.load(open(args.ports))
-    print("building river graph…", file=sys.stderr)
-    rg = RiverGraph(rivers)
-    print(
-        f"{len(rivers)} river lines, {len(rg.pts)} river vertices, "
-        f"{len(ports)} ports",
-        file=sys.stderr,
-    )
 
-    manual = []
-    if os.path.exists(args.manual):
-        manual = json.load(open(args.manual))["features"]
-        print(f"{len(manual)} hand-drawn corridors kept", file=sys.stderr)
-    manual_ports = {f["properties"].get("port") for f in manual}
+def download(url, path):
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        print(f"downloading {url}…", file=sys.stderr)
+        req = urllib.request.Request(url, headers={"User-Agent": osm_water.USER_AGENT})
+        with urllib.request.urlopen(req, timeout=300) as r:
+            data = r.read()
+        open(path + ".part", "wb").write(data)
+        os.replace(path + ".part", path)
+    return path
 
-    # Channels found by searching exact geometry. They cover fjords and straits,
-    # which are real water the raster hides, and are trusted over anything this
-    # script would guess — but not over a hand-drawn correction.
-    channels = []
-    if os.path.exists(args.channels):
-        channels = [
-            f for f in json.load(open(args.channels))["features"]
-            if f["properties"].get("port") not in manual_ports
-        ]
-        print(f"{len(channels)} searched channels kept", file=sys.stderr)
-    manual_ports |= {f["properties"].get("port") for f in channels}
 
-    feats, skipped = manual + channels, []
+def corridor_free_raster(land_path, marlin):
+    """Raster of the land polygons alone, built by the router itself."""
+    work = os.path.join(CACHE, "nocorridor")
+    raster = os.path.join(work, "osm_land_simplified.geojson.json.raster")
+    if os.path.exists(raster):
+        return raster
+    if not os.path.exists(land_path):
+        raise SystemExit(f"{land_path}: land polygons missing (see README, Land Data)")
+    if not os.path.exists(marlin):
+        raise SystemExit(f"{marlin}: build the router first (cd rust && cargo build --release)")
+    os.makedirs(work, exist_ok=True)
+    link = os.path.join(work, "osm_land_simplified.geojson.json")
+    if not os.path.lexists(link):
+        os.symlink(os.path.abspath(land_path), link)
+    print("building a corridor-free land raster…", file=sys.stderr)
+    subprocess.run([marlin, "generate", "1", work], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    return raster
+
+
+def read_features(path):
+    return json.load(open(path))["features"] if os.path.exists(path) else []
+
+
+def generate(args, ports, taken, tiles):
+    """Corridors for every port the raster sees no water from, traced through OSM water."""
+    land = Land(corridor_free_raster(args.land, args.marlin))
+    rg = RiverGraph(load_rivers(download(NE_RIVERS, os.path.join(CACHE, "ne_rivers.geojson"))))
+    feats, skipped = [], []
     for p in ports:
-        if p["name"] in manual_ports:
+        if p["name"] in taken or nearest_water(land, p["lon"], p["lat"], args.scan_km):
             continue
-        if nearest_water(land, p["lon"], p["lat"], args.scan_km):
-            continue  # water already reachable; no corridor needed
-
-        pts = kind = name = None
+        pin = [p["lon"], p["lat"]]
+        guide = kind = label = None
         v = rg.nearest(p["lon"], p["lat"], args.attach_km)
         if v is not None:
             walk = rg.path_to_sea(v, land)
             if walk:
-                name = rg.names[walk[0]] or "river"
-                pts = [[p["lon"], p["lat"]]] + simplify([rg.pts[i] for i in walk])
+                label = rg.names[walk[0]] or "river"
+                guide = [pin] + simplify([rg.pts[i] for i in walk])
                 kind = "river"
-        if pts is None:
+        if guide is None:
             target = nearest_water(land, p["lon"], p["lat"], args.harbour_max_km)
-            if not target or km((p["lon"], p["lat"]), target) > args.harbour_max_km:
+            if not target or km(pin, target) > args.harbour_max_km:
                 skipped.append(p["name"])
                 continue
-            name, pts, kind = p["name"], [[p["lon"], p["lat"]], target], "harbour"
-
+            guide, kind = [pin, target], "harbour"
+        coords, hw, _ = osm_water.retrace(tiles, [pin, guide[-1]], guide=guide)
         feats.append({
             "type": "Feature",
             "properties": {
-                "name": f"{p['name']} — {name}" if kind == "river" else f"{p['name']} approach",
+                "name": f"{p['name']} — {label}" if kind == "river" else f"{p['name']} approach",
                 "port": p["name"],
                 "kind": kind,
-                "halfWidthKm": 1.2,
+                "halfWidthKm": hw,
             },
-            "geometry": {"type": "LineString", "coordinates": [[round(c[0], 5), round(c[1], 5)] for c in pts]},
+            "geometry": {"type": "LineString", "coordinates": coords},
         })
-        length = sum(km(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
-        print(f"  {kind:<8} {p['name']:<30} {len(pts):>4} pts {length:>7.0f} km", file=sys.stderr)
-
-    json.dump(
-        {
-            "type": "FeatureCollection",
-            "_comment": "GENERATED by scripts/build-waterways.py. Hand-drawn "
-                        "corridors live in waterways-manual.geojson and are "
-                        "copied in here; edit that file, not this one.",
-            "features": feats,
-        },
-        open(args.out, "w"),
-        indent=1,
-    )
-    print(f"\nwrote {len(feats)} corridors -> {args.out}", file=sys.stderr)
+        print(f"  {kind:<8} {p['name']:<30} {len(coords):>4} pts {osm_water.line_km(coords):>7.0f} km", file=sys.stderr)
     if skipped:
         print(f"no water found for: {', '.join(skipped)}", file=sys.stderr)
+    return feats
+
+
+def check(feats, tiles, max_land_km):
+    """Corridors whose centreline crosses more real land than allowed."""
+    bad = []
+    for f in feats:
+        pr = f["properties"]
+        c = f["geometry"]["coordinates"]
+        water, _ = tiles.water_near([c], 2.0)
+        runs = osm_water.land_runs(c, water, skip_start_km=0.6)
+        dry = round(sum(l for _, l in runs), 2)
+        if dry > pr.get("landOkKm", max_land_km):
+            where = ", ".join(f"{l} km at {s} km" for s, l in runs if l >= 0.1)
+            bad.append(f"  {pr['name']}: {dry} km over land ({where})")
+    return bad
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--regenerate", action="store_true",
+                    help="regenerate the port corridors too, not just re-splice the curated ones")
+    ap.add_argument("--check", action="store_true", help="only check the current output")
+    ap.add_argument("--no-check", action="store_true")
+    ap.add_argument("--max-land-km", type=float, default=0.3)
+    ap.add_argument("--ports", default=os.path.join(ROOT, "rust/tests/fixtures/ports.json"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "data/waterways.geojson"))
+    ap.add_argument("--manual", default=os.path.join(ROOT, "data/waterways-manual.geojson"))
+    ap.add_argument("--channels", default=os.path.join(ROOT, "data/waterways-channels.geojson"))
+    ap.add_argument("--land", default=os.path.join(ROOT, "data/osm_land_simplified.geojson.json"))
+    ap.add_argument("--marlin", default=os.path.join(ROOT, "rust/target/release/marlin"))
+    ap.add_argument("--scan-km", type=float, default=3.0)
+    ap.add_argument("--harbour-max-km", type=float, default=12.0)
+    ap.add_argument("--attach-km", type=float, default=25.0)
+    args = ap.parse_args()
+
+    tiles = osm_water.WaterTiles(os.path.join(CACHE, "water-tiles"))
+
+    if not args.check:
+        manual = read_features(args.manual)
+        manual_ports = {f["properties"].get("port") for f in manual}
+        channels = [f for f in read_features(args.channels) if f["properties"].get("port") not in manual_ports]
+        taken = manual_ports | {f["properties"].get("port") for f in channels}
+        if args.regenerate:
+            generated = generate(args, json.load(open(args.ports)), taken, tiles)
+        else:
+            generated = [
+                f for f in read_features(args.out)
+                if f["properties"].get("kind") in GENERATED_KINDS and f["properties"].get("port") not in taken
+            ]
+        feats = manual + channels + generated
+        print(f"{len(manual)} curated, {len(channels)} channels, {len(generated)} generated", file=sys.stderr)
+        with open(args.out, "w") as fh:
+            json.dump({
+                "type": "FeatureCollection",
+                "_comment": "GENERATED by scripts/build-waterways.py. Hand-drawn "
+                            "corridors live in waterways-manual.geojson and are "
+                            "copied in here; edit that file, not this one.",
+                "features": feats,
+            }, fh, ensure_ascii=False, indent=1)
+            fh.write("\n")
+        print(f"wrote {len(feats)} corridors -> {args.out}", file=sys.stderr)
+
+    if args.no_check:
+        return
+    bad = check(read_features(args.out), tiles, args.max_land_km)
+    if bad:
+        print(f"\n{len(bad)} corridor(s) cross land:\n" + "\n".join(bad), file=sys.stderr)
+        sys.exit(1)
+    print("every corridor stays on water", file=sys.stderr)
 
 
 if __name__ == "__main__":
