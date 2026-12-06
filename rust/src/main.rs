@@ -322,6 +322,13 @@ async fn run_generate(args: &[String]) {
     );
 }
 
+fn router_pool_size() -> usize {
+    std::env::var("MARLIN_ROUTERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(4))
+}
+
 async fn run_server(args: &[String]) {
     let t0 = Instant::now();
     println!("🌊 Marlin (Rust) — Loading...");
@@ -357,7 +364,7 @@ async fn run_server(args: &[String]) {
         graph,
         classifier,
         viewer_path,
-        router: std::sync::Mutex::new(router::Router::new(node_count)),
+        routers: server::RouterPool::new(node_count, router_pool_size()),
     });
 
     println!(
