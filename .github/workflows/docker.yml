@@ -1,4 +1,4 @@
-name: Build, Regen & Deploy
+name: Build & Regen
 
 on:
   workflow_dispatch:
@@ -16,7 +16,8 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: lvdwardt/sea-router
+  IMAGE_NAME: lvdwardt/marlin
+  LEGACY_IMAGE_NAME: lvdwardt/sea-router
 
 jobs:
   # Decide whether the routing graph must be regenerated. The graph is a pure
@@ -108,26 +109,13 @@ jobs:
       - name: Build and push
         run: |
           TAG="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+          LEGACY="${{ env.REGISTRY }}/${{ env.LEGACY_IMAGE_NAME }}"
           docker build \
             --tag "${TAG}:latest" \
             --tag "${TAG}:${{ github.sha }}" \
+            --tag "${LEGACY}:latest" \
+            --tag "${LEGACY}:${{ github.sha }}" \
             .
-          docker push "${TAG}:latest"
-          docker push "${TAG}:${{ github.sha }}"
-
-  # Trigger Coolify to pull the new :latest image and redeploy.
-  deploy:
-    needs: build-and-push
-    # always() is required: when regen is skipped (runtime-only change), the
-    # skip would otherwise propagate transitively through build-and-push to
-    # here and silently skip the deploy.
-    if: ${{ always() && needs.build-and-push.result == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger Coolify redeploy
-        run: |
-          # Cloudflare's WAF 403s GitHub runner IPs; go straight to the origin.
-          curl -fsS --retry 3 --retry-delay 5 -X POST \
-            --resolve "coolify.cruisello.com:443:89.144.30.194" \
-            -H "Authorization: Bearer ${{ secrets.DEPLOY_WEBHOOK_KEY }}" \
-            "https://coolify.cruisello.com/api/v1/deploy?uuid=kwkwswo4oc0cscws0cgsoccg&force=false"
+          for ref in "${TAG}:latest" "${TAG}:${{ github.sha }}" "${LEGACY}:latest" "${LEGACY}:${{ github.sha }}"; do
+            docker push "$ref"
+          done

@@ -6,7 +6,7 @@
 # corrected, then regenerate the baseline:
 #
 #   scripts/export-ports.sh
-#   cd rust && ./target/release/sea-router-rs audit --write-baseline
+#   cd rust && ./target/release/marlin audit --write-baseline
 #
 # Requires DATABASE_URL (or pass a connection string as $1).
 set -euo pipefail

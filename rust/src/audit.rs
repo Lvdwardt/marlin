@@ -234,7 +234,9 @@ mod tests {
     const REGRESSION_TOLERANCE_KM: f64 = 0.05;
 
     fn data_dir() -> String {
-        std::env::var("SEA_ROUTER_DATA").unwrap_or_else(|_| "../data".into())
+        std::env::var("MARLIN_DATA")
+            .or_else(|_| std::env::var("SEA_ROUTER_DATA"))
+            .unwrap_or_else(|_| "../data".into())
     }
 
     struct World {
@@ -249,7 +251,7 @@ mod tests {
         WORLD.get_or_init(|| {
             let dir = data_dir();
             let graph = Graph::load(&format!("{}/graph/sea-graph.json", dir))
-                .expect("graph not found — run `generate` first or set SEA_ROUTER_DATA");
+                .expect("graph not found — run `generate` first or set MARLIN_DATA");
             let osm = format!("{}/osm_land_simplified.geojson.json", dir);
             let land = if std::path::Path::new(&osm).exists() {
                 osm
@@ -340,13 +342,13 @@ mod tests {
 
     /// The regression gate. Unlike the three above this is green today: it
     /// freezes the current state and fails the moment a change makes any port
-    /// worse. Refresh with `sea-router-rs audit --write-baseline` after a graph
+    /// worse. Refresh with `marlin audit --write-baseline` after a graph
     /// change that improves things, and check the diff.
     #[test]
     #[ignore = "needs the full routing graph; run with --ignored"]
     fn no_port_snap_regressed_against_baseline() {
         let raw = std::fs::read_to_string("tests/fixtures/snap-baseline.json")
-            .expect("baseline missing — run `sea-router-rs audit --write-baseline`");
+            .expect("baseline missing — run `marlin audit --write-baseline`");
         let baseline: Vec<Baseline> = serde_json::from_str(&raw).expect("baseline parse");
         let by_key: HashMap<String, &Baseline> =
             baseline.iter().map(|b| (b.key(), b)).collect();

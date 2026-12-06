@@ -24,7 +24,7 @@ RUN apt-get update && \
 
 WORKDIR /app
 
-COPY --from=builder /build/target/release/sea-router-rs /app/sea-router-rs
+COPY --from=builder /build/target/release/marlin /app/marlin
 
 # Pre-built graph and land data — generated once via generate-graph workflow,
 # provided in the build context by the CI workflow.
@@ -46,4 +46,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -sf http://localhost:3001/route?from=0,51\&to=1,51 || exit 1
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["/app/sea-router-rs", "serve", "/app/data"]
+CMD ["/app/marlin", "serve", "/app/data"]
