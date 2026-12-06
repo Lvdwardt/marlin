@@ -66,16 +66,17 @@ pub static CANALS: &[CanalPassage] = &[
             [-79.530,  8.900],  // Pacific entrance -- Flamenco Island (Balboa)
         ],
     },
-    CanalPassage {
-        name: "Corinth Canal",
-        // 6.34 km, connects Gulf of Corinth (NW) to Saronic Gulf (SE), Greece.
-        // Important for cruise routes between Adriatic/Ionian and Aegean seas.
-        // NW entrance: 37deg56.5'N 22deg57.2'E  SE entrance: 37deg55.0'N 23deg00.2'E
-        waypoints: &[
-            [22.953, 37.941],  // NW entrance -- Poseidonia (Gulf of Corinth)
-            [22.966, 37.938],  // Canal western section
-            [22.984, 37.935],  // Canal center
-            [23.003, 37.918],  // SE entrance -- Isthmia (Saronic Gulf)
-        ],
-    },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corinth_is_not_in_the_default_graph() {
+        assert!(
+            CANALS.iter().all(|c| !c.name.contains("Corinth")),
+            "the Corinth Canal is 21m wide; ocean cruise ships go round the Peloponnese"
+        );
+    }
+}
