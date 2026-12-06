@@ -77,7 +77,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Dunedin channel",
     "port": "Dunedin"
@@ -551,7 +551,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Flåm channel",
     "port": "Flåm"
@@ -1233,7 +1233,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Istanbul channel",
     "port": "Istanbul"
@@ -1371,7 +1371,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Kotor channel",
     "port": "Kotor"
@@ -1553,7 +1553,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Nordfjordeid channel",
     "port": "Nordfjordeid"
@@ -1907,7 +1907,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Olden channel",
     "port": "Olden"
@@ -2485,7 +2485,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Portland OR channel",
     "port": "Portland OR"
@@ -3067,7 +3067,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Skjolden channel",
     "port": "Skjolden"
@@ -3397,7 +3397,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Stockholm channel",
     "port": "Stockholm"
@@ -3687,7 +3687,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Vik (Vikøyri) channel",
     "port": "Vik (Vikøyri)"
@@ -3737,7 +3737,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Adelaide channel",
     "port": "Adelaide"
@@ -3819,7 +3819,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Andalsnes channel",
     "port": "Andalsnes"
@@ -3865,7 +3865,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Bornholm channel",
     "port": "Bornholm"
@@ -3943,7 +3943,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Corner Brook channel",
     "port": "Corner Brook"
@@ -4137,7 +4137,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Eidfjord channel",
     "port": "Eidfjord"
@@ -4191,7 +4191,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Freeport channel",
     "port": "Freeport"
@@ -4497,7 +4497,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Geiranger channel",
     "port": "Geiranger"
@@ -4755,7 +4755,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Hellesylt channel",
     "port": "Hellesylt"
@@ -5033,7 +5033,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Ho Chi Minh City (Saigon) channel",
     "port": "Ho Chi Minh City (Saigon)"
@@ -5063,7 +5063,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Hualien channel",
     "port": "Hualien"
@@ -5109,7 +5109,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Incheon channel",
     "port": "Incheon"
@@ -5195,7 +5195,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Jacksonville channel",
     "port": "Jacksonville"
@@ -5225,7 +5225,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Lyttelton (Christchurch) channel",
     "port": "Lyttelton (Christchurch)"
@@ -5275,7 +5275,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Mazatlan channel",
     "port": "Mazatlan"
@@ -6165,7 +6165,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Montreal channel",
     "port": "Montreal"
@@ -6195,7 +6195,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Motril channel",
     "port": "Motril"
@@ -6285,7 +6285,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Narvik channel",
     "port": "Narvik"
@@ -6463,7 +6463,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "New Orleans channel",
     "port": "New Orleans"
@@ -6509,7 +6509,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Newcastle upon Tyne channel",
     "port": "Newcastle upon Tyne"
@@ -6551,7 +6551,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Niigata channel",
     "port": "Niigata"
@@ -6581,7 +6581,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Otaru (Sapporo) channel",
     "port": "Otaru (Sapporo)"
@@ -6611,7 +6611,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Port Canaveral channel",
     "port": "Port Canaveral"
@@ -6653,7 +6653,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Portimao channel",
     "port": "Portimao"
@@ -6755,7 +6755,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Rotterdam channel",
     "port": "Rotterdam"
@@ -6817,7 +6817,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Seattle channel",
     "port": "Seattle"
@@ -6891,7 +6891,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Skagway channel",
     "port": "Skagway"
@@ -6941,7 +6941,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Suez Canal channel",
     "port": "Suez Canal"
@@ -6971,7 +6971,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Tromsø channel",
     "port": "Tromsø"
@@ -7201,7 +7201,7 @@
     ]
    },
    "properties": {
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "kind": "channel",
     "name": "Ulvik channel",
     "port": "Ulvik"
