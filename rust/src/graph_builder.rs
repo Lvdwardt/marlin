@@ -108,7 +108,7 @@ const PORT_LINKS: usize = 6;
 /// A berth inside a basin closed by breakwaters has no clear straight line
 /// out. It then gets one link that hops at most this much land.
 const MOLE_HOP_KM: f64 = 0.5;
-const MOLE_HOP_SEARCH_KM: f64 = 5.0;
+const MOLE_HOP_SEARCH_KM: f64 = 15.0;
 
 fn land_km(classifier: &LandClassifier, a: [f64; 2], b: [f64; 2]) -> f64 {
     let total = haversine_km(a[0], a[1], b[0], b[1]);
