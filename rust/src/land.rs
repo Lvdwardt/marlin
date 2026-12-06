@@ -14,6 +14,14 @@ const RASTER_COLS: usize = (360.0 / RASTER_CELL) as usize; // 18,000
 const RASTER_ROWS: usize = (180.0 / RASTER_CELL) as usize; //  9,000
 const RASTER_MAGIC: u64 = 0x5345415F52415354; // "SEA_RAST"
 const RASTER_VERSION: u32 = 4;
+const EDGE_SLACK_KM: f64 = 0.5;
+
+#[derive(Clone, Copy)]
+enum Width {
+    Carved,
+    Edge,
+    Declared,
+}
 
 pub struct LandClassifier {
     tree: RTree<RingEntry>,
@@ -444,10 +452,10 @@ impl LandClassifier {
     /// True if the point lies inside a carved corridor, i.e. water we declared
     /// navigable even though the land polygons disagree.
     pub fn in_corridor(&self, lon: f64, lat: f64) -> bool {
-        self.in_corridor_width(lon, lat, false)
+        self.in_corridor_width(lon, lat, Width::Carved)
     }
 
-    fn in_corridor_width(&self, lon: f64, lat: f64, declared: bool) -> bool {
+    fn in_corridor_width(&self, lon: f64, lat: f64, width: Width) -> bool {
         let env = AABB::from_corners([lon, lat], [lon, lat]);
         for seg in self.corridor_segs.locate_in_envelope_intersecting(&env) {
             // Distance in degrees, with longitude scaled by cos(lat) so the
@@ -459,7 +467,11 @@ impl LandClassifier {
             let len2 = dx * dx + dy * dy;
             let t = if len2 == 0.0 { 0.0 } else { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) };
             let (qx, qy) = (px - t * dx, py - t * dy);
-            let hw = if declared { seg.declared_half_width_deg_lat } else { seg.half_width_deg_lat };
+            let hw = match width {
+                Width::Carved => seg.half_width_deg_lat,
+                Width::Edge => seg.declared_half_width_deg_lat + EDGE_SLACK_KM / 111.0,
+                Width::Declared => seg.declared_half_width_deg_lat,
+            };
             if (qx * qx + qy * qy).sqrt() <= hw {
                 return true;
             }
@@ -574,9 +586,10 @@ impl LandClassifier {
     /// fractions `(t0, t1)` of the way from `a` to `b`, in order. Exact: built
     /// from the segment's crossings with every ring edge plus one containment
     /// test at `a`, so a 50m causeway counts the same as a continent. Corridor
-    /// water is not land. Longitudes may be unwrapped past ±180.
+    /// water is not land up to 0.5km past the declared half-width, short of the
+    /// 1.1km the raster carves. Longitudes may be unwrapped past ±180.
     pub fn land_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
-        self.runs(a, b, false)
+        self.runs(a, b, Width::Edge)
     }
 
     /// True if the segment `a`→`b` passes near a carved corridor.
@@ -596,7 +609,7 @@ impl LandClassifier {
         self.polygon_runs(a, b).iter().map(|(t0, t1)| (t1 - t0) * total).sum()
     }
 
-    fn runs(&self, a: [f64; 2], b: [f64; 2], declared: bool) -> Vec<(f64, f64)> {
+    fn runs(&self, a: [f64; 2], b: [f64; 2], width: Width) -> Vec<(f64, f64)> {
         let (min_lon, max_lon) = (a[0].min(b[0]), a[0].max(b[0]));
         let (min_lat, max_lat) = (a[1].min(b[1]), a[1].max(b[1]));
         let near_corridor = self.overlaps_corridor_wrapped(min_lon, min_lat, max_lon, max_lat);
@@ -605,7 +618,7 @@ impl LandClassifier {
         }
         let mut runs = self.polygon_runs(a, b);
         if near_corridor && !runs.is_empty() {
-            runs = self.subtract_corridors(a, b, &runs, declared);
+            runs = self.subtract_corridors(a, b, &runs, width);
         }
         runs
     }
@@ -642,7 +655,7 @@ impl LandClassifier {
         b_berth: bool,
         berth_km: f64,
     ) -> bool {
-        berths_only(&self.runs(a, b, false), a, b, a_berth, b_berth, berth_km)
+        berths_only(&self.runs(a, b, Width::Edge), a, b, a_berth, b_berth, berth_km)
     }
 
     /// `segment_clear_from_berths` for a line that will be drawn. Corridors
@@ -657,7 +670,7 @@ impl LandClassifier {
         b_berth: bool,
         berth_km: f64,
     ) -> bool {
-        berths_only(&self.runs(a, b, true), a, b, a_berth, b_berth, berth_km)
+        berths_only(&self.runs(a, b, Width::Declared), a, b, a_berth, b_berth, berth_km)
     }
 
     fn ring_crossings(&self, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
@@ -690,7 +703,7 @@ impl LandClassifier {
         out
     }
 
-    fn subtract_corridors(&self, a: [f64; 2], b: [f64; 2], runs: &[(f64, f64)], declared: bool) -> Vec<(f64, f64)> {
+    fn subtract_corridors(&self, a: [f64; 2], b: [f64; 2], runs: &[(f64, f64)], width: Width) -> Vec<(f64, f64)> {
         const STEP_KM: f64 = 0.025;
         let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]).max(1e-9);
         let mut out = Vec::new();
@@ -700,7 +713,7 @@ impl LandClassifier {
             for i in 0..=n {
                 let t = t0 + (t1 - t0) * i as f64 / n as f64;
                 let p = lerp(a, b, t);
-                let land = !self.in_corridor_width(wrap_lon(p[0]), p[1], declared);
+                let land = !self.in_corridor_width(wrap_lon(p[0]), p[1], width);
                 match (land, open) {
                     (true, None) => open = Some(t),
                     (false, Some(s)) => {
@@ -878,6 +891,21 @@ mod tests {
         assert_eq!(runs.len(), 1, "{runs:?}");
         assert!(runs[0].0 > 0.6 && runs[0].1 == 1.0, "land starts past the corridor head: {runs:?}");
         assert!(!c.segment_clear([20.2, 20.5], [20.2, 20.9]), "leaving the corridor sideways");
+    }
+
+    #[test]
+    fn edges_get_half_a_kilometre_of_bank_and_drawn_lines_none() {
+        let block = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[20.0,20.0],[21.0,20.0],[21.0,21.0],[20.0,21.0],[20.0,20.0]]]}}]}"#;
+        let river = r#"{"features":[{"properties":{"name":"river","halfWidthKm":0.3},
+            "geometry":{"type":"LineString","coordinates":[[19.9,20.5],[20.5,20.5]]}}]}"#;
+        let c = fixture("land_runs_slack", block, Some(river));
+        let off = |km: f64| 20.5 + km / 111.0;
+        assert!(c.in_corridor(20.2, off(1.2)), "the carved raster reaches 1.4km out");
+        assert!(c.segment_clear([20.1, off(0.7)], [20.3, off(0.7)]), "an edge 0.7km off the centreline");
+        assert!(!c.segment_clear([20.1, off(1.0)], [20.3, off(1.0)]), "an edge 1km off the centreline");
+        assert!(!c.drawn_segment_clear([20.1, off(0.5)], [20.3, off(0.5)], false, false, 0.0),
+            "a drawn line keeps to the declared 0.3km");
     }
 
     #[test]
