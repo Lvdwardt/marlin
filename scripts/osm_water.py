@@ -292,12 +292,14 @@ def trace(water, covered, waypoints, clear_km=0.6, max_cells=8_000_000, land_cos
     return pts, d[rr, cc].tolist(), res
 
 
-def half_width_km(pts, shore_km, carve_pad_km=1.1):
+def half_width_km(pts, shore_km, carve_pad_km=1.1, floor_km=0.8):
     """Corridor half-width that keeps the carved band inside the real channel.
 
     The router treats everything within half-width plus half a raster cell
     (`carve_pad_km`) of the centreline as water, so the declared half-width is
-    what is left of the narrow parts of the channel after that pad.
+    what is left of the narrow parts of the channel after that pad. Below
+    `floor_km` the band gets too thin for depth-16 cells to stay connected
+    along a long corridor, and the port ends up in an island component.
     """
     run, inner = 0.0, []
     total = line_km(pts)
@@ -307,9 +309,9 @@ def half_width_km(pts, shore_km, carve_pad_km=1.1):
         if 1.0 < run < total - 1.0 and d > 0:
             inner.append(d)
     if not inner:
-        return 0.3
+        return floor_km
     narrow = float(np.percentile(inner, 10))
-    return round(min(1.2, max(0.3, narrow - carve_pad_km)), 1)
+    return round(min(1.2, max(floor_km, narrow - carve_pad_km)), 1)
 
 
 def retrace(tiles, waypoints, guide=(), radius_km=12.0, max_radius_km=60.0):

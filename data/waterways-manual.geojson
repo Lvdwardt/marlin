@@ -7,7 +7,7 @@
    "properties": {
     "port": "Hamburg",
     "name": "Hamburg - Lower Elbe",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -344,7 +344,7 @@
    "properties": {
     "port": "London-Tilbury",
     "name": "Tilbury - Thames Estuary",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -557,7 +557,7 @@
    "properties": {
     "port": "Philadelphia",
     "name": "Philadelphia - Delaware River and Bay",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -978,7 +978,7 @@
    "properties": {
     "port": "Quebec City",
     "name": "Quebec - St Lawrence",
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "via": [
      [
       -70.95,
@@ -2997,7 +2997,7 @@
    "properties": {
     "port": "Montreal",
     "name": "Montreal - St Lawrence",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -3830,7 +3830,7 @@
    "properties": {
     "port": "Saguenay",
     "name": "Saguenay - Saguenay Fjord",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -4175,7 +4175,7 @@
    "properties": {
     "port": "Amsterdam",
     "name": "Amsterdam - North Sea Canal",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -4336,7 +4336,7 @@
    "properties": {
     "port": "Manaus",
     "name": "Manaus - Amazon",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -9833,7 +9833,7 @@
    "properties": {
     "port": "Santarem",
     "name": "Santarem - Amazon",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -9998,7 +9998,7 @@
    "properties": {
     "port": "Parintins",
     "name": "Parintins - Amazon",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -10119,7 +10119,7 @@
    "properties": {
     "port": "Boca da Valeria",
     "name": "Boca da Valeria - Amazon",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -10248,7 +10248,7 @@
    "properties": {
     "port": "Macapa",
     "name": "Macapa - Amazon north channel",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -10809,7 +10809,7 @@
    "properties": {
     "port": "Belem",
     "name": "Belem - Para River",
-    "halfWidthKm": 0.6
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -11074,7 +11074,7 @@
    "properties": {
     "port": "Ho Chi Minh City (Saigon)",
     "name": "Saigon River",
-    "halfWidthKm": 0.3,
+    "halfWidthKm": 0.8,
     "via": [
      [
       106.845,
@@ -11538,7 +11538,7 @@
    "properties": {
     "port": "Norfolk",
     "name": "Norfolk - Hampton Roads",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -11695,7 +11695,7 @@
    "properties": {
     "port": "Djupivogur",
     "name": "Djupivogur approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -11772,7 +11772,7 @@
    "properties": {
     "port": "Santa Cruz Island",
     "name": "Academy Bay approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -11809,7 +11809,7 @@
    "properties": {
     "port": "Isabela Island",
     "name": "Puerto Villamil approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -11847,7 +11847,7 @@
     "port": "Espanola Island",
     "name": "Espanola Island approach",
     "kind": "approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -11913,7 +11913,7 @@
     "port": "Hiroshima",
     "name": "Hiroshima approach",
     "kind": "approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -11963,7 +11963,7 @@
     "port": "Hydra",
     "name": "Hydra approach",
     "kind": "approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -11993,7 +11993,7 @@
     "port": "Mobile",
     "name": "Mobile approach",
     "kind": "approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -12027,7 +12027,7 @@
     "port": "Newcastle",
     "name": "Newcastle approach",
     "kind": "approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -12081,7 +12081,7 @@
     "port": "Santos",
     "name": "Santos approach",
     "kind": "approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -12143,7 +12143,7 @@
     "port": "Zeebrugge",
     "name": "Zeebrugge approach",
     "kind": "approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -12184,7 +12184,7 @@
    "properties": {
     "port": "Rotterdam",
     "name": "Rotterdam - Nieuwe Maas and Nieuwe Waterweg",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -12341,7 +12341,7 @@
    "properties": {
     "port": "New Orleans",
     "name": "New Orleans - Mississippi to Southwest Pass",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -12954,7 +12954,7 @@
    "properties": {
     "port": "Motril",
     "name": "Motril approach",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -13003,7 +13003,7 @@
    "properties": {
     "port": "Mo i Rana",
     "name": "Mo i Rana - Ranfjorden",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -13304,7 +13304,7 @@
    "properties": {
     "port": "Puerto Chacabuco",
     "name": "Puerto Chacabuco - Fiordo Aysen",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -13549,7 +13549,7 @@
    "properties": {
     "port": "Tracy Arm Fjord",
     "name": "Tracy Arm",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -13742,7 +13742,7 @@
    "properties": {
     "port": "Bordeaux",
     "name": "Bordeaux - Garonne and Gironde",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -14023,7 +14023,7 @@
    "properties": {
     "port": "Riga",
     "name": "Riga - Daugava",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -14104,7 +14104,7 @@
    "properties": {
     "port": "Odda",
     "name": "Odda - Sorfjorden",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -14265,7 +14265,7 @@
    "properties": {
     "port": "Pio XI Glacier",
     "name": "Pio XI Glacier - Eyre Fjord",
-    "halfWidthKm": 0.3
+    "halfWidthKm": 0.8
    },
    "geometry": {
     "type": "LineString",
@@ -14601,6 +14601,353 @@
      [
       -74.43,
       -49.0
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "port": "Ketchikan",
+    "name": "Ketchikan - Tongass Narrows",
+    "halfWidthKm": 0.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      -131.648,
+      55.341
+     ],
+     [
+      -131.64892,
+      55.33872
+     ],
+     [
+      -131.64655,
+      55.33736
+     ],
+     [
+      -131.63944,
+      55.33573
+     ],
+     [
+      -131.62618,
+      55.32976
+     ],
+     [
+      -131.60795,
+      55.31918
+     ],
+     [
+      -131.58972,
+      55.3086
+     ],
+     [
+      -131.5864,
+      55.30507
+     ],
+     [
+      -131.5864,
+      55.30046
+     ],
+     [
+      -131.57,
+      55.29
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "port": "Kefalonia",
+    "name": "Kefalonia - Argostoli Bay",
+    "halfWidthKm": 0.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      20.4866,
+      38.1875
+     ],
+     [
+      20.48576,
+      38.19338
+     ],
+     [
+      20.47959,
+      38.19853
+     ],
+     [
+      20.46965,
+      38.19908
+     ],
+     [
+      20.46211,
+      38.19311
+     ],
+     [
+      20.46211,
+      38.17222
+     ],
+     [
+      20.44892,
+      38.16218
+     ],
+     [
+      20.43572,
+      38.15214
+     ],
+     [
+      20.42064,
+      38.15214
+     ],
+     [
+      20.40709,
+      38.14143
+     ],
+     [
+      20.39355,
+      38.13071
+     ],
+     [
+      20.38,
+      38.12
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "port": "Klaipeda",
+    "name": "Klaipeda strait",
+    "halfWidthKm": 0.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      21.122,
+      55.7048
+     ],
+     [
+      21.11782,
+      55.70587
+     ],
+     [
+      21.11687,
+      55.70858
+     ],
+     [
+      21.10443,
+      55.71998
+     ],
+     [
+      21.09725,
+      55.72324
+     ],
+     [
+      21.08625,
+      55.71998
+     ],
+     [
+      21.05812,
+      55.71999
+     ],
+     [
+      21.03,
+      55.72
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "port": "Itajai",
+    "name": "Itajai approach",
+    "halfWidthKm": 0.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      -48.663,
+      -26.9012
+     ],
+     [
+      -48.66214,
+      -26.89986
+     ],
+     [
+      -48.65882,
+      -26.90013
+     ],
+     [
+      -48.65126,
+      -26.90555
+     ],
+     [
+      -48.65096,
+      -26.90745
+     ],
+     [
+      -48.64582,
+      -26.91234
+     ],
+     [
+      -48.63827,
+      -26.91342
+     ],
+     [
+      -48.63464,
+      -26.91261
+     ],
+     [
+      -48.63162,
+      -26.9099
+     ],
+     [
+      -48.61581,
+      -26.90995
+     ],
+     [
+      -48.6,
+      -26.91
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "port": "Kanazawa",
+    "name": "Kanazawa approach",
+    "halfWidthKm": 0.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      136.613,
+      36.609
+     ],
+     [
+      136.61293,
+      36.61244
+     ],
+     [
+      136.60722,
+      36.62004
+     ],
+     [
+      136.60151,
+      36.62465
+     ],
+     [
+      136.59715,
+      36.62628
+     ],
+     [
+      136.58,
+      36.64
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "port": "Banjul",
+    "name": "Banjul approach",
+    "halfWidthKm": 0.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      -16.5713,
+      13.4443
+     ],
+     [
+      -16.56887,
+      13.44418
+     ],
+     [
+      -16.56471,
+      13.44906
+     ],
+     [
+      -16.56499,
+      13.45747
+     ],
+     [
+      -16.5697,
+      13.46208
+     ],
+     [
+      -16.57691,
+      13.46697
+     ],
+     [
+      -16.58328,
+      13.46941
+     ],
+     [
+      -16.59714,
+      13.48298
+     ],
+     [
+      -16.61099,
+      13.49654
+     ],
+     [
+      -16.62596,
+      13.49654
+     ],
+     [
+      -16.63798,
+      13.50827
+     ],
+     [
+      -16.65,
+      13.52
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "port": "Ain Sokhna (Cairo)",
+    "name": "Ain Sokhna (Cairo) approach",
+    "halfWidthKm": 0.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      32.3584,
+      29.6421
+     ],
+     [
+      32.36471,
+      29.64703
+     ],
+     [
+      32.37835,
+      29.64703
+     ],
+     [
+      32.39199,
+      29.64703
+     ],
+     [
+      32.4,
+      29.64
      ]
     ]
    }
