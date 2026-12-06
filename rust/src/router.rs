@@ -282,14 +282,18 @@ pub fn haversine_km(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     r * 2.0 * a.sqrt().asin()
 }
 
-/// Quadratic coastal penalty: open-ocean nodes are cheap, tight coastal cells expensive.
+/// Depth ratio below which an edge costs its plain length. Only the tightest
+/// coastal cells pay the penalty, so routes stop bowing offshore around every cape.
+pub const COASTAL_THRESHOLD: f32 = 0.8;
+
+/// Quadratic coastal penalty: open water and wide coastal cells cost their
+/// length, the tightest cells near land cost up to `coastal_penalty` times it.
 #[inline]
 fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 {
-    let threshold = 0.2_f32;
-    if depth_ratio <= threshold {
+    if depth_ratio <= COASTAL_THRESHOLD {
         base_weight
     } else {
-        let t = (depth_ratio - threshold) / (1.0 - threshold);
+        let t = (depth_ratio - COASTAL_THRESHOLD) / (1.0 - COASTAL_THRESHOLD);
         base_weight * (1.0 + (coastal_penalty - 1.0) * t * t)
     }
 }
@@ -363,6 +367,15 @@ fn perp_dist(pt: &[f64; 2], s: &[f64; 2], e: &[f64; 2]) -> f64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn coastal_penalty_only_applies_to_the_tightest_cells() {
+        assert_eq!(edge_weight(10.0, 0.0, 8.0), 10.0);
+        assert_eq!(edge_weight(10.0, COASTAL_THRESHOLD, 8.0), 10.0);
+        assert!((edge_weight(10.0, 1.0, 8.0) - 80.0).abs() < 1e-4);
+        let mid = edge_weight(10.0, (COASTAL_THRESHOLD + 1.0) / 2.0, 8.0);
+        assert!((mid - 27.5).abs() < 1e-4, "quadratic ramp, got {mid}");
+    }
 
     /// Write a file to the temp dir and return its path.
     fn temp_file(name: &str, contents: &str) -> String {
