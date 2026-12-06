@@ -1,7 +1,7 @@
 use crate::generate::WaterLeaf;
 use crate::land::LandClassifier;
 use rstar::{RTree, RTreeObject, AABB};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Instant;
 
 /// Graph node from a water leaf cell.
@@ -61,65 +61,35 @@ fn cells_adjacent(a: &WaterLeaf, b: &WaterLeaf) -> bool {
     dx >= 0.00001 || dy >= 0.00001
 }
 
-/// Check if an edge crosses or runs too close to land.
-/// Samples every ~500m along the edge with ±1km and ±2km perpendicular band.
-/// This catches both direct land crossings AND edges that run parallel to
-/// coastlines within 2km. For short edges (<2km, typical of port-area cells),
-/// the perpendicular offset is scaled down proportionally to keep ports accessible.
+/// Wider than a gap between breakwaters, narrower than half the Kanmon Strait.
+const EDGE_CLEARANCE_KM: f64 = 0.15;
+
+/// Check if an edge crosses land, or passes within `EDGE_CLEARANCE_KM` of it.
 fn edge_crosses_land(
     lon1: f64, lat1: f64,
     lon2: f64, lat2: f64,
     classifier: &LandClassifier,
 ) -> bool {
-    let dlon = lon2 - lon1;
-    let dlat = lat2 - lat1;
-    let approx_km = (dlon * dlon + dlat * dlat).sqrt() * 111.0;
-    // Short edges are the dense island-area ones — sample them at ~50m so the
-    // precise center-line test catches thin land slits (causeways, isthmuses)
-    // it would otherwise step over. Long open-ocean edges stay at 500m (cheap).
-    let interval_km = if approx_km < 3.0 { 0.05 } else { 0.5 };
-    let n = 3usize.max((approx_km / interval_km).ceil() as usize);
-
+    let (a, b) = ([lon1, lat1], [lon2, lat2]);
+    let (dlon, dlat) = (lon2 - lon1, lat2 - lat1);
     let line_len = (dlon * dlon + dlat * dlat).sqrt();
     if line_len < 1e-10 {
         return false;
     }
-
-    // Perpendicular unit vector
-    let perp_lon = -dlat / line_len;
-    let perp_lat = dlon / line_len;
-
-    // Scale buffer by edge length: full 1.5km for long edges, proportional for short
-    let scale = (approx_km / 2.0).min(1.0); // ramps from 0 at 0km to 1.0 at 2km+
-    let offset = 0.0135 * scale;  // ~1.5km
-
-    for i in 1..n {
-        let t = i as f64 / n as f64;
-        let cx = lon1 + t * dlon;
-        let cy = lat1 + t * dlat;
-
-        // Center line — precise near small islands so thin land slits (e.g.
-        // Cockburn Road on Bermuda's dockyard isthmus, ~50m wide) that the
-        // coarse 2.2km raster steps over still prune the edge. Away from
-        // islands is_land_precise falls back to the raster, so open-ocean edges
-        // pay only a cheap empty R-tree lookup.
-        if classifier.is_land_precise(cx, cy) {
-            return true;
-        }
-        // ±1km band. The raster is the cheap pre-filter; it reads land across
-        // the whole of any channel narrower than 2.2km, so confirming with
-        // exact geometry is what lets an edge survive inside the Bosphorus or
-        // a fjord. Without the confirmation every edge in a narrow channel is
-        // pruned and the water we just resolved becomes an isolated component.
-        let a = [cx + perp_lon * offset, cy + perp_lat * offset];
-        let b = [cx - perp_lon * offset, cy - perp_lat * offset];
-        if (classifier.is_land(a[0], a[1]) && classifier.is_land_precise(a[0], a[1]))
-            || (classifier.is_land(b[0], b[1]) && classifier.is_land_precise(b[0], b[1]))
-        {
-            return true;
-        }
+    if !classifier.segment_clear(a, b) {
+        return true;
     }
-    false
+
+    let approx_km = line_len * 111.0;
+    let offset_km = (1.5 * (approx_km / 2.0).min(1.0)).min(EDGE_CLEARANCE_KM);
+    let offset_deg = offset_km / 111.0;
+    let (perp_lon, perp_lat) = (-dlat / line_len * offset_deg, dlon / line_len * offset_deg);
+    let inner = |t: f64| [lon1 + t * dlon, lat1 + t * dlat];
+    let (p, q) = (inner(0.1), inner(0.9));
+    [1.0, -1.0].iter().any(|side| {
+        let (ox, oy) = (perp_lon * side, perp_lat * side);
+        !classifier.segment_clear([p[0] + ox, p[1] + oy], [q[0] + ox, q[1] + oy])
+    })
 }
 
 /// Output format matching the TypeScript sea-graph.json.
@@ -135,30 +105,24 @@ pub struct GraphOutput {
 const PORT_LINK_MAX_KM: f64 = 60.0;
 /// How many nearby nodes a port links to, when the connector stays in water.
 const PORT_LINKS: usize = 6;
-/// Land hits this close to the port are ignored: berths sit on the shoreline,
-/// so the first few hundred metres of any connector clip land.
-const PORT_SHORE_TOLERANCE_KM: f64 = 0.6;
+/// A berth inside a basin closed by breakwaters has no clear straight line
+/// out. It then gets one link that hops at most this much land.
+const MOLE_HOP_KM: f64 = 0.5;
+const MOLE_HOP_SEARCH_KM: f64 = 5.0;
 
-/// True if the straight line from a port to a water node stays in water,
-/// sampled about every 500m, ignoring land within the shore tolerance of the
-/// port end. Mirrors the router's own connector test so a link that exists in
-/// the graph is one the router will actually accept.
+fn land_km(classifier: &LandClassifier, a: [f64; 2], b: [f64; 2]) -> f64 {
+    let total = haversine_km(a[0], a[1], b[0], b[1]);
+    classifier.land_runs(a, b).iter().map(|(t0, t1)| (t1 - t0) * total).sum()
+}
+/// True if the straight line from a port to a water node stays in water once
+/// it has left the quay the port sits on. The same test the router uses, so a
+/// link that exists in the graph is one the router will actually accept.
 fn port_connector_clear(
     classifier: &LandClassifier,
     port: [f64; 2],
     node: [f64; 2],
 ) -> bool {
-    let total = haversine_km(port[0], port[1], node[0], node[1]);
-    if total < 1e-6 { return true; }
-    let n = ((total / 0.5).ceil() as usize).max(2);
-    for i in 0..=n {
-        let t = i as f64 / n as f64;
-        if t * total <= PORT_SHORE_TOLERANCE_KM { continue; }
-        let lon = port[0] + t * (node[0] - port[0]);
-        let lat = port[1] + t * (node[1] - port[1]);
-        if classifier.is_land_precise(lon, lat) { return false; }
-    }
-    true
+    classifier.segment_clear_from_berths(port, node, true, false, crate::router::BERTH_KM)
 }
 
 pub fn build_graph(
@@ -190,45 +154,33 @@ pub fn build_graph(
 
     // Find edges
     println!("  Finding adjacent cells...");
-    let mut edge_set: HashSet<u64> = HashSet::new();
-    let mut raw_edges: Vec<(u32, u32, f64)> = Vec::new();
-    let mut land_crossings = 0u64;
-
-    for i in 0..leaves.len() {
-        let leaf = &leaves[i];
-        let eps = ((leaf.max_lon - leaf.min_lon) * 0.01).max(0.0001);
-
-        let search_env = AABB::from_corners(
-            [leaf.min_lon - eps, leaf.min_lat - eps],
-            [leaf.max_lon + eps, leaf.max_lat + eps],
-        );
-
-        for entry in tree.locate_in_envelope_intersecting(&search_env) {
-            let j = entry.id as usize;
-            if j <= i { continue; }
-
-            if !cells_adjacent(&leaves[i], &leaves[j]) { continue; }
-
-            let key = (i as u64) << 32 | (j as u64);
-            if edge_set.contains(&key) { continue; }
-            edge_set.insert(key);
-
-            let n1 = &nodes[i];
-            let n2 = &nodes[j];
-
-            if edge_crosses_land(n1.lon, n1.lat, n2.lon, n2.lat, classifier) {
-                land_crossings += 1;
-                continue;
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let crossings = AtomicU64::new(0);
+    let mut raw_edges: Vec<(u32, u32, f64)> = (0..leaves.len())
+        .into_par_iter()
+        .flat_map_iter(|i| {
+            let leaf = &leaves[i];
+            let eps = ((leaf.max_lon - leaf.min_lon) * 0.01).max(0.0001);
+            let search_env = AABB::from_corners(
+                [leaf.min_lon - eps, leaf.min_lat - eps],
+                [leaf.max_lon + eps, leaf.max_lat + eps],
+            );
+            let mut out = Vec::new();
+            for entry in tree.locate_in_envelope_intersecting(&search_env) {
+                let j = entry.id as usize;
+                if j <= i || !cells_adjacent(&leaves[i], &leaves[j]) { continue; }
+                let (n1, n2) = (&nodes[i], &nodes[j]);
+                if edge_crosses_land(n1.lon, n1.lat, n2.lon, n2.lat, classifier) {
+                    crossings.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                out.push((i as u32, j as u32, haversine_km(n1.lon, n1.lat, n2.lon, n2.lat)));
             }
-
-            let dist = haversine_km(n1.lon, n1.lat, n2.lon, n2.lat);
-            raw_edges.push((i as u32, j as u32, dist));
-        }
-
-        if i > 0 && i % 500_000 == 0 {
-            println!("    {}/{} nodes, {} edges", i, leaves.len(), raw_edges.len());
-        }
-    }
+            out.into_iter()
+        })
+        .collect();
+    let land_crossings = crossings.into_inner();
 
     if land_crossings > 0 {
         println!("  Removed {} edges crossing land", land_crossings);
@@ -434,6 +386,24 @@ pub fn build_graph(
         }
 
         if links == 0 {
+            let hop = all_tree
+                .nearest_neighbor_iter(&[pt[0], pt[1]])
+                .map(|nn| (nn.id, haversine_km(pt[0], pt[1], nn.lon, nn.lat), [nn.lon, nn.lat]))
+                .take_while(|&(_, dist, _)| dist <= MOLE_HOP_SEARCH_KM)
+                .map(|(id, dist, node)| (id, dist, land_km(classifier, pt, node)))
+                .filter(|&(_, _, land)| land <= MOLE_HOP_KM)
+                .min_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(id, dist, _)| (id, dist));
+            if let Some((id, dist)) = hop {
+                flat_edges.push(port_id as f64);
+                flat_edges.push(id as f64);
+                flat_edges.push((dist * 10.0).round().max(1.0));
+                port_edges_added += 1;
+                links = 1;
+            }
+        }
+
+        if links == 0 {
             // No water in sight. Adding an orphan node would only give the
             // router a dead end to snap to, so leave the port out and report it.
             unlinked.push(&port.name);
@@ -495,35 +465,6 @@ fn uf_union(parent: &mut [u32], a: u32, b: u32) {
     if ra != rb {
         parent[ra as usize] = rb;
     }
-}
-
-/// True if the straight segment a→b stays in water, sampled ~every 2km. Land
-/// hits within `shore_tol_km` of either endpoint are ignored (island/port cells
-/// often rasterize as land); interior land hits reject the bridge — this is
-/// what keeps inland water bodies (lakes) from being welded to the ocean.
-fn segment_clear(classifier: &LandClassifier, a: [f64; 2], b: [f64; 2], shore_tol_km: f64) -> bool {
-    let total = haversine_km(a[0], a[1], b[0], b[1]);
-    if total < 1e-6 {
-        return true;
-    }
-    let n = ((total / 2.0).ceil() as usize).max(2);
-    for i in 0..=n {
-        let t = i as f64 / n as f64;
-        let d_from_a = t * total;
-        let d_from_b = (1.0 - t) * total;
-        if d_from_a <= shore_tol_km || d_from_b <= shore_tol_km {
-            continue;
-        }
-        let lon = a[0] + t * (b[0] - a[0]);
-        let lat = a[1] + t * (b[1] - a[1]);
-        // Precise so a reconnection bridge can't be drawn across a thin land
-        // slit (which the raster steps over) — that would undo the precise
-        // edge pruning and re-cross land.
-        if classifier.is_land_precise(lon, lat) {
-            return false;
-        }
-    }
-    true
 }
 
 /// Find the connected components of the cell graph and bridge every non-main
@@ -591,12 +532,6 @@ fn reconnect_islands(
     // genuinely separate sea, not reconnecting a severed island. The land check
     // is the real correctness guard; this just bounds pathological links.
     const MAX_BRIDGE_KM: f64 = 3000.0;
-    // Small tolerance: only the immediate node vicinity (water anyway) is
-    // skipped, so the precise land test actually sees a thin slit in the middle
-    // of a short cross-land bridge and rejects it. Larger values skipped the
-    // whole bridge and let bridges hop across narrow isthmuses.
-    const SHORE_TOL_KM: f64 = 0.3;
-
     // Per non-main component, keep the shortest clear bridge: (dist, island, main).
     let mut best: HashMap<u32, (f64, u32, u32)> = HashMap::new();
     for i in 0..n {
@@ -610,7 +545,7 @@ fn reconnect_islands(
             if d > MAX_BRIDGE_KM {
                 break;
             }
-            if !segment_clear(classifier, from, [m.lon, m.lat], SHORE_TOL_KM) {
+            if !classifier.segment_clear(from, [m.lon, m.lat]) {
                 continue;
             }
             let e = best.entry(r).or_insert((f64::INFINITY, 0, 0));
@@ -675,18 +610,59 @@ mod tests {
     }
 
     #[test]
+    fn bridge_is_not_built_across_a_thin_neck() {
+        let neck = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[-60.501,30.0],[-60.499,30.0],[-60.499,40.0],[-60.501,40.0],[-60.501,30.0]]]}}]}"#;
+        let p = temp_file("gb_test_neck.geojson.json", neck);
+        let classifier = LandClassifier::load(&p).unwrap();
+        let nodes = vec![gnode(-61.0, 35.0), gnode(-61.0, 35.1), gnode(-60.0, 35.0)];
+        let mut raw_edges = vec![(0u32, 1u32, 11.0)];
+        reconnect_islands(&nodes, &mut raw_edges, &classifier);
+        assert!(!raw_edges.iter().any(|&(a, b, _)| a == 2 || b == 2),
+            "the only bridge would cross a 200m neck the old 2km sampling stepped over");
+    }
+
+    #[test]
+    fn edges_survive_in_a_strait_narrower_than_a_kilometre() {
+        let banks = r#"{"features":[
+            {"geometry":{"type":"Polygon","coordinates":[[[0.0,0.0],[1.0,0.0],[1.0,0.497],[0.0,0.497],[0.0,0.0]]]}},
+            {"geometry":{"type":"Polygon","coordinates":[[[0.0,0.503],[1.0,0.503],[1.0,1.0],[0.0,1.0],[0.0,0.503]]]}}
+        ]}"#;
+        let p = temp_file("gb_test_strait.geojson.json", banks);
+        let c = LandClassifier::load(&p).unwrap();
+        assert!(!edge_crosses_land(0.5, 0.5, 0.5055, 0.5, &c),
+            "a 670m strait keeps the edge down its middle");
+        assert!(edge_crosses_land(0.5, 0.498, 0.5055, 0.498, &c),
+            "an edge 150m off the bank is still pruned");
+        assert!(edge_crosses_land(0.5, 0.49, 0.5, 0.51, &c), "an edge across the bank is pruned");
+    }
+
+    #[test]
+    fn port_link_cannot_cross_a_mole() {
+        let quay_and_mole = r#"{"features":[
+            {"geometry":{"type":"Polygon","coordinates":[[[10.0,10.0],[10.002,10.0],[10.002,10.5],[10.0,10.5],[10.0,10.0]]]}},
+            {"geometry":{"type":"Polygon","coordinates":[[[10.01,10.0],[10.011,10.0],[10.011,10.5],[10.01,10.5],[10.01,10.0]]]}}
+        ]}"#;
+        let p = temp_file("gb_test_mole.geojson.json", quay_and_mole);
+        let c = LandClassifier::load(&p).unwrap();
+        let port = [10.0015, 10.25];
+        assert!(port_connector_clear(&c, port, [10.006, 10.25]));
+        assert!(!port_connector_clear(&c, port, [10.03, 10.25]),
+            "a 110m mole 0.9km out, which 500m sampling stepped over");
+    }
+
+    #[test]
     fn segment_clear_passes_open_water_and_blocks_land() {
         let water = all_water();
         let a = [-61.0, 35.0];
         let b = [-60.0, 35.0];
-        assert!(segment_clear(&water, a, b, 2.0), "open-water segment must be clear");
+        assert!(water.segment_clear(a, b), "open-water segment must be clear");
 
-        // Land box squarely on the midpoint of a→b, clear of both endpoints.
         let land = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
             [[[-60.6,34.9],[-60.4,34.9],[-60.4,35.1],[-60.6,35.1],[-60.6,34.9]]]}}]}"#;
         let p = temp_file("gb_test_land_box.geojson.json", land);
         let classifier = LandClassifier::load(&p).unwrap();
-        assert!(!segment_clear(&classifier, a, b, 2.0),
+        assert!(!classifier.segment_clear(a, b),
             "segment crossing a land box must be rejected (keeps lakes from welding to the ocean)");
     }
 }
