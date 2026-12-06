@@ -52,7 +52,7 @@ pub static CANALS: &[CanalPassage] = &[
         waypoints: &[
             [-79.917,  9.383],  // Atlantic entrance -- Limon Bay breakwater (Colon)
             [-79.913,  9.360],  // Approach to Gatun Locks
-            [-79.907,  9.280],  // Gatun Locks
+            [-79.920,  9.272],  // Gatun Locks
             [-79.870,  9.210],  // Gatun Lake -- northern arm
             [-79.820,  9.190],  // Gatun Lake -- central
             [-79.760,  9.160],  // Gatun Lake -- Barro Colorado Island

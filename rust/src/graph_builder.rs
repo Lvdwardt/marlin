@@ -652,6 +652,29 @@ mod tests {
     }
 
     #[test]
+    fn a_port_at_the_locks_links_to_the_canal() {
+        let isthmus = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[-80.2,8.7],[-79.3,8.7],[-79.3,9.5],[-80.2,9.5],[-80.2,8.7]]]}}]}"#;
+        let p = temp_file("gb_test_isthmus.geojson.json", isthmus);
+        let c = LandClassifier::load(&p).unwrap();
+        let gatun = crate::audit::Port {
+            name: "Panama Canal".into(),
+            country: "PA".into(),
+            lat: 9.27397,
+            lon: -79.9231,
+            days: 1,
+        };
+        let out = build_graph(&[], &c, &[gatun]);
+        let port_id = out.node_count as f64 - 1.0;
+        let linked: Vec<[f64; 2]> = out.edges.chunks_exact(3)
+            .filter(|e| e[0] == port_id)
+            .map(|e| [out.nodes[e[1] as usize * 3], out.nodes[e[1] as usize * 3 + 1]])
+            .collect();
+        assert!(linked.contains(&[-79.92, 9.272]),
+            "the port links to the Gatun Locks waypoint, not via the Atlantic entrance");
+    }
+
+    #[test]
     fn segment_clear_passes_open_water_and_blocks_land() {
         let water = all_water();
         let a = [-61.0, 35.0];
