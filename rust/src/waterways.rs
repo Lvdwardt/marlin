@@ -94,7 +94,9 @@ mod tests {
     use crate::land::LandClassifier;
 
     fn data_dir() -> String {
-        std::env::var("SEA_ROUTER_DATA").unwrap_or_else(|_| "../data".into())
+        std::env::var("MARLIN_DATA")
+            .or_else(|_| std::env::var("SEA_ROUTER_DATA"))
+            .unwrap_or_else(|_| "../data".into())
     }
 
     fn corridors() -> Vec<Waterway> {
