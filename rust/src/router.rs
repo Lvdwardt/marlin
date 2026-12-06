@@ -262,7 +262,7 @@ fn same_point(a: [f64; 2], b: [f64; 2]) -> bool {
 }
 
 fn connector_clear(classifier: &LandClassifier, water_node: [f64; 2], port: [f64; 2]) -> bool {
-    classifier.segment_clear_from_berths(port, water_node, true, false, BERTH_KM)
+    classifier.drawn_segment_clear(port, water_node, true, false, BERTH_KM)
 }
 
 /// Haversine distance in km. Longitude delta is wrapped to the short way

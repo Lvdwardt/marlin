@@ -122,7 +122,7 @@ fn port_connector_clear(
     port: [f64; 2],
     node: [f64; 2],
 ) -> bool {
-    classifier.segment_clear_from_berths(port, node, true, false, crate::router::BERTH_KM)
+    classifier.drawn_segment_clear(port, node, true, false, crate::router::BERTH_KM)
 }
 
 pub fn build_graph(

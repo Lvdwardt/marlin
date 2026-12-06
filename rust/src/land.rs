@@ -643,25 +643,13 @@ impl LandClassifier {
         self.land_runs(a, b).is_empty()
     }
 
-    /// True when the segment `a`→`b` is in water except for a berth at either
-    /// end: a port pin sits on its quay, so the land run that starts at a
-    /// flagged end may be up to `berth_km` long. Any other land, such as a
-    /// mole the line crosses after leaving the quay, fails it.
-    pub fn segment_clear_from_berths(
-        &self,
-        a: [f64; 2],
-        b: [f64; 2],
-        a_berth: bool,
-        b_berth: bool,
-        berth_km: f64,
-    ) -> bool {
-        berths_only(&self.runs(a, b, Width::Edge), a, b, a_berth, b_berth, berth_km)
-    }
-
-    /// `segment_clear_from_berths` for a line that will be drawn. Corridors
-    /// count only at their declared width: the raster padding is there so the
-    /// graph forms cells along a corridor, and a straight line through it cuts
-    /// the bends of the fjord or river the corridor follows.
+    /// True when the segment `a`→`b`, a line that will be drawn as it is, is
+    /// in water except for a berth at either end: a port pin sits on its quay,
+    /// so the land run that starts at a flagged end may be up to `berth_km`
+    /// long. Any other land, such as a mole the line crosses after leaving the
+    /// quay, fails it. Corridors count only at their declared width, since a
+    /// long straight line through the carved margin cuts the bends of the fjord
+    /// or river the corridor follows.
     pub fn drawn_segment_clear(
         &self,
         a: [f64; 2],
@@ -866,16 +854,16 @@ mod tests {
         ]}"#;
         let c = fixture("berth_mole", quay_and_mole, None);
         let pin = [10.0015, 10.25];
-        assert!(c.segment_clear_from_berths(pin, [10.008, 10.25], true, false, 0.6),
+        assert!(c.drawn_segment_clear(pin, [10.008, 10.25], true, false, 0.6),
             "leaving the quay into the basin is fine");
-        assert!(!c.segment_clear_from_berths(pin, [10.05, 10.25], true, false, 0.6),
+        assert!(!c.drawn_segment_clear(pin, [10.05, 10.25], true, false, 0.6),
             "crossing the mole after the basin is not");
-        assert!(!c.segment_clear_from_berths(pin, [10.008, 10.25], false, false, 0.6),
+        assert!(!c.drawn_segment_clear(pin, [10.008, 10.25], false, false, 0.6),
             "without the berth flag the quay itself is land");
-        assert!(c.segment_clear_from_berths([10.008, 10.25], pin, false, true, 0.6),
+        assert!(c.drawn_segment_clear([10.008, 10.25], pin, false, true, 0.6),
             "the exemption works at the far end too");
         let inland = [10.0015, 10.25];
-        assert!(!c.segment_clear_from_berths(inland, [9.9, 10.25], true, false, 0.05),
+        assert!(!c.drawn_segment_clear(inland, [9.9, 10.25], true, false, 0.05),
             "a quay run longer than the berth allowance fails");
     }
 
