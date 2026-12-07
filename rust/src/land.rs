@@ -2,6 +2,7 @@ use rayon::prelude::*;
 use rstar::{RTree, RTreeObject, AABB};
 use serde::Deserialize;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -882,9 +883,15 @@ fn raster_cache_paths(land_path: &str) -> Vec<String> {
     let dir = std::env::var_os("MARLIN_CACHE_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("marlin"));
+    let mut source = std::collections::hash_map::DefaultHasher::new();
+    std::fs::canonicalize(land_path).unwrap_or_else(|_| land_path.into()).hash(&mut source);
+    if let Ok(meta) = std::fs::metadata(land_path) {
+        meta.len().hash(&mut source);
+        meta.modified().ok().hash(&mut source);
+    }
     vec![
         format!("{}.raster", land_path),
-        dir.join(format!("{}.raster", name)).to_string_lossy().into_owned(),
+        dir.join(format!("{}-{:016x}.raster", name, source.finish())).to_string_lossy().into_owned(),
     ]
 }
 
