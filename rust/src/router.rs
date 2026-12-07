@@ -38,7 +38,6 @@ pub struct Router {
     snaps: HashMap<[u64; 2], usize>,
 }
 
-/// How many port snaps a router remembers before it starts over.
 const SNAP_CACHE: usize = 4096;
 
 const MAX_GENERATION: u32 = u32::MAX >> 1;
@@ -158,15 +157,13 @@ impl Router {
         node
     }
 
-    /// A* from `start` to `end`. On success the `came_from` chain from `end`
-    /// leads back to `start`; returns how many nodes were expanded.
     fn search(&mut self, graph: &Graph, start: usize, end: usize, coastal_penalty: f32) -> Option<usize> {
         self.reset();
         let (end_lon, end_lat) = (graph.lon(end), graph.lat(end));
         let alt = graph.landmarks.as_ref().filter(|_| coastal_penalty >= landmarks::PENALTY).map(|l| l.target(end));
         let heuristic = |v: usize| -> f64 {
             match &alt {
-                Some(a) => a.bound(v).max(ALT_HAVERSINE_SCALE * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat)),
+                Some(a) => a.bound(v).max(CHEAPEST_KM_COST * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat)),
                 None => HEURISTIC_SCALE * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat),
             }
         };
@@ -249,18 +246,10 @@ pub const LANE_COST: f32 = 0.7;
 /// that bends away from the target is still found.
 const HEURISTIC_SCALE: f64 = LANE_COST as f64;
 
-/// The lowest cost per great-circle km of any edge: a short lane edge whose
-/// stored length was rounded down to 0.1 km. Next to the landmark bound the
-/// haversine term uses this, so the estimate stays consistent on every edge.
-const ALT_HAVERSINE_SCALE: f64 = 0.57;
+const CHEAPEST_KM_COST: f64 = 0.57;
 
 const MAX_STEPS: usize = 5_000_000;
 
-/// The landmark distances are stored as f32, so the bound can be off by a
-/// few metres between neighbours. A node reached cheaper after it was closed
-/// is opened again, and once the target is reached the search runs on over
-/// every entry within this many km of its cost, so the path is the exact
-/// cheapest one and not whichever of two near-equal paths closed first.
 const SETTLE_KM: f64 = 0.01;
 
 /// How many candidate nodes to consider when snapping a port to the graph.
@@ -461,8 +450,6 @@ mod tests {
         LandClassifier::load(&p).unwrap()
     }
 
-    /// A 15 x 15 grid at 0.1 degree spacing: a lane along row 7, a strip of
-    /// tight coastal cells across column 5.
     fn grid_graph() -> Graph {
         let n = 15;
         let id = |c: usize, r: usize| r * n + c;
