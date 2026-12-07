@@ -175,7 +175,7 @@
   {"country": "GB", "days": 606, "lat": 36.148, "lon": -5.36623, "name": "Gibraltar"},
   {"country": "ES", "days": 77, "lat": 43.5573, "lon": -5.6883, "name": "Gijon"},
   {"country": "NZ", "days": 5, "lat": -38.6703, "lon": 178.03, "name": "Gisborne"},
-  {"country": "US", "days": 888, "lat": 59, "lon": -137.02, "name": "Glacier Bay"},
+  {"country": "US", "days": 888, "lat": 59.035, "lon": -137.03, "name": "Glacier Bay"},
   {"country": "IT", "days": 4, "lat": 40.9943, "lon": 9.6236, "name": "Golfo Aranci"},
   {"country": "SE", "days": 54, "lat": 57.6937, "lon": 11.8179, "name": "Gothenburg"},
   {"country": "KY", "days": 1135, "lat": 19.2953, "lon": -81.3841, "name": "Grand Cayman Island"},
