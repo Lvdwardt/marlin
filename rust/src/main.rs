@@ -9,6 +9,7 @@ mod canals;
 mod audit;
 mod waterways;
 mod channels;
+mod detail;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,6 +27,11 @@ async fn main() {
         "serve" => run_server(&args).await,
         "audit" => run_audit(&args),
         "find-channels" => run_find_channels(&args),
+        "build-detail" => run_build_detail(&args),
+        "warm" => {
+            let data_dir = args.get(2).map(|s| s.as_str()).unwrap_or("../data");
+            land::LandClassifier::load(&land_path(data_dir)).expect("Failed to load land data");
+        }
         _ => {
             println!("🌊 Marlin (Rust)");
             println!();
@@ -35,10 +41,59 @@ async fn main() {
             println!("  marlin audit [ports.json] [data-dir] Report how far each port snaps to the graph");
             println!("      --write-baseline                       Freeze the result as the regression baseline");
             println!("  marlin find-channels [data-dir]      Search exact geometry for channels to unreachable ports");
+            println!("  marlin warm [data-dir]              Build the land raster cache ahead of serving");
+            println!("  marlin build-detail <land_polygons.shp> [data-dir] [--port-km 20] [--corridor-km 5]");
+            println!("      Write full-detail land near ports and corridors to <data-dir>/land-detail.bin");
             println!();
             println!("Defaults: depth=16, data-dir=../data");
         }
     }
+}
+
+/// Cut the full-detail OSM land polygons down to the zone the exact land tests
+/// need: around every port in the fixture, every corridor and every canal.
+fn run_build_detail(args: &[String]) {
+    let flag = |name: &str, default: f64| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let positional: Vec<&str> = args[2..]
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| !s.starts_with("--") && (*i == 0 || !args[*i + 1].starts_with("--")))
+        .map(|(_, s)| s.as_str())
+        .collect();
+    let shp = positional.first().copied().expect("usage: marlin build-detail <land_polygons.shp> [data-dir]");
+    let data_dir = positional.get(1).copied().unwrap_or("../data");
+    let (port_km, way_km) = (flag("--port-km", 20.0), flag("--corridor-km", 5.0));
+
+    let ports: Vec<[f64; 2]> = audit::load_ports(&find_ports_fixture().expect("ports fixture"))
+        .expect("ports fixture")
+        .iter()
+        .map(|p| [p.lon, p.lat])
+        .collect();
+    let mut lines: Vec<Vec<[f64; 2]>> = waterways::load(&format!("{}/waterways.geojson", data_dir))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| w.points)
+        .collect();
+    lines.extend(canals::CANALS.iter().map(|c| c.waypoints.to_vec()));
+
+    let t0 = Instant::now();
+    let out = format!("{}/{}", data_dir, land::DETAIL_FILE);
+    let stats = detail::DetailLand::build(shp, &ports, &lines, port_km, way_km, &out)
+        .expect("build detail land");
+    println!(
+        "{} cells, {} segments, {:.1}MB -> {} in {:.0}s",
+        stats.cells,
+        stats.segments,
+        stats.bytes as f64 / 1_048_576.0,
+        out,
+        t0.elapsed().as_secs_f64()
+    );
 }
 
 /// Search for a navigable channel to every port the router cannot reach, and
@@ -322,6 +377,13 @@ async fn run_generate(args: &[String]) {
     );
 }
 
+fn router_pool_size() -> usize {
+    std::env::var("MARLIN_ROUTERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(4))
+}
+
 async fn run_server(args: &[String]) {
     let t0 = Instant::now();
     println!("🌊 Marlin (Rust) — Loading...");
@@ -357,7 +419,7 @@ async fn run_server(args: &[String]) {
         graph,
         classifier,
         viewer_path,
-        router: std::sync::Mutex::new(router::Router::new(node_count)),
+        routers: server::RouterPool::new(node_count, router_pool_size()),
     });
 
     println!(

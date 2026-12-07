@@ -2,25 +2,70 @@ use axum::{
     Router,
     extract::{Query, State, Json},
     http::StatusCode,
-    response::{Html, IntoResponse},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 use tower_http::cors::CorsLayer;
 
 use crate::graph::Graph;
 use crate::land::LandClassifier;
-use crate::router::Router as MarlinRouter;
+use crate::router::{Router as MarlinRouter, haversine_km};
 use crate::los::{self, can_skip};
+
+/// Coastal penalty used when a request does not set one.
+pub const DEFAULT_PENALTY: f32 = 5.0;
 
 pub struct AppState {
     pub graph: Graph,
     pub classifier: LandClassifier,
     pub viewer_path: String,
-    /// Reusable A* scratch buffers — avoids 68MB alloc per request.
-    pub router: Mutex<MarlinRouter>,
+    pub routers: RouterPool,
+}
+
+/// A* scratch buffers shared by concurrent requests. Each buffer is sized to
+/// the whole graph, so they are created lazily and capped at `max`; a request
+/// that finds none idle waits for one instead of allocating.
+pub struct RouterPool {
+    idle: Mutex<(Vec<MarlinRouter>, usize)>,
+    returned: Condvar,
+    max: usize,
+    node_count: usize,
+}
+
+impl RouterPool {
+    pub fn new(node_count: usize, max: usize) -> Self {
+        RouterPool {
+            idle: Mutex::new((vec![MarlinRouter::new(node_count)], 1)),
+            returned: Condvar::new(),
+            max: max.max(1),
+            node_count,
+        }
+    }
+
+    /// Run `f` with exclusive use of one scratch buffer.
+    pub fn with<T>(&self, f: impl FnOnce(&mut MarlinRouter) -> T) -> T {
+        let mut router = {
+            let mut guard = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(r) = guard.0.pop() {
+                    break r;
+                }
+                if guard.1 < self.max {
+                    guard.1 += 1;
+                    drop(guard);
+                    break MarlinRouter::new(self.node_count);
+                }
+                guard = self.returned.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let out = f(&mut router);
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).0.push(router);
+        self.returned.notify_one();
+        out
+    }
 }
 
 #[derive(Deserialize)]
@@ -28,12 +73,14 @@ struct RouteQuery {
     from: String,
     to: String,
     penalty: Option<f32>,
+    geometry: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct MultiRouteBody {
     ports: Vec<[f64; 2]>,
     penalty: Option<f32>,
+    geometry: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -54,8 +101,6 @@ struct GeoJsonCollection {
     r#type: &'static str,
     features: Vec<GeoJsonFeature>,
 }
-
-
 
 /// Land-constrained Chaikin corner-cutting with adaptive smoothing.
 /// Uses the bbox fast-path for open-ocean segments — zero sampling cost.
@@ -85,8 +130,9 @@ fn chaikin_smooth(
                 // Use bbox fast-path: open-ocean segments are O(1), coastal ~5 checks each
                 if !classifier.is_land(q[0], q[1])
                     && !classifier.is_land(r[0], r[1])
-                    && can_skip(&prev, &q, classifier)
-                    && can_skip(&q, &r, classifier)
+                    && can_skip(&prev, &q, classifier, i == 0, false)
+                    && can_skip(&q, &r, classifier, false, false)
+                    && !cuts_corridor_land(classifier, prev, p0, q)
                 {
                     smoothed.push(q);
                     smoothed.push(r);
@@ -108,12 +154,21 @@ fn chaikin_smooth(
 }
 
 
+fn cuts_corridor_land(classifier: &LandClassifier, prev: [f64; 2], corner: [f64; 2], q: [f64; 2]) -> bool {
+    if !classifier.near_corridor(prev, q) {
+        return false;
+    }
+    let replaced = classifier.polygon_land_km(prev, corner) + classifier.polygon_land_km(corner, q);
+    los::adds_corridor_land(classifier, prev, q, replaced)
+}
+
 /// The three stages a caller sees: the raw A* path, the line-of-sight
 /// simplification, and the smoothed line the map actually draws.
 pub struct RoutedPath {
     pub raw: Vec<[f64; 2]>,
     pub los: Vec<[f64; 2]>,
     pub smoothed: Vec<[f64; 2]>,
+    /// Geodesic length of `smoothed`.
     pub distance_km: f64,
     pub nodes_explored: usize,
 }
@@ -131,16 +186,19 @@ pub fn route_pipeline(
 ) -> Option<RoutedPath> {
     let route = router.find_route(graph, classifier, from[0], from[1], to[0], to[1], penalty)?;
     let los = los::simplify(&route.path, classifier, 0.5);
-    // Fewer Chaikin iterations for long routes — they already have many waypoints
-    let iters = if los.len() > 20 { 2 } else { 4 };
-    let smoothed = chaikin_smooth(&los, iters, classifier);
+    let smoothed = chaikin_smooth(&los, 4, classifier);
     Some(RoutedPath {
         raw: route.path,
+        distance_km: line_km(&smoothed),
         los,
         smoothed,
-        distance_km: route.distance_km,
         nodes_explored: route.nodes_explored,
     })
+}
+
+/// Geodesic length of a polyline in km.
+pub fn line_km(line: &[[f64; 2]]) -> f64 {
+    line.windows(2).map(|w| haversine_km(w[0][0], w[0][1], w[1][0], w[1][1])).sum()
 }
 
 fn make_feature(coords: Vec<[f64; 2]>, name: &str, color: &str, props: serde_json::Value) -> GeoJsonFeature {
@@ -158,6 +216,36 @@ fn make_feature(coords: Vec<[f64; 2]>, name: &str, color: &str, props: serde_jso
     }
 }
 
+fn wants_final_only(geometry: Option<&str>) -> Result<bool, Box<Response>> {
+    match geometry {
+        None | Some("all") => Ok(false),
+        Some("final") => Ok(true),
+        Some(other) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": format!("Unknown geometry {other:?}, expected all or final")})),
+        ).into_response().into()),
+    }
+}
+
+fn collection(
+    raw: Vec<[f64; 2]>,
+    los: Vec<[f64; 2]>,
+    smoothed: Vec<[f64; 2]>,
+    summary: serde_json::Value,
+    final_only: bool,
+) -> GeoJsonCollection {
+    let features = if final_only {
+        vec![make_feature(smoothed, "final", "#ff4444", summary)]
+    } else {
+        vec![
+            make_feature(raw, "raw", "#ff6600", summary),
+            make_feature(los, "los", "#00ccff", serde_json::json!({})),
+            make_feature(smoothed, "final", "#ff4444", serde_json::json!({})),
+        ]
+    };
+    GeoJsonCollection { r#type: "FeatureCollection", features }
+}
+
 async fn viewer_handler(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
@@ -170,7 +258,7 @@ async fn viewer_handler(
 async fn route_handler(
     State(state): State<Arc<AppState>>,
     Query(params): Query<RouteQuery>,
-) -> impl IntoResponse {
+) -> Response {
     let t0 = Instant::now();
 
     let from: Vec<f64> = params.from.split(',').filter_map(|s| s.parse().ok()).collect();
@@ -179,17 +267,22 @@ async fn route_handler(
     if from.len() != 2 || to.len() != 2 {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid coords"}))).into_response();
     }
+    let final_only = match wants_final_only(params.geometry.as_deref()) {
+        Ok(f) => f,
+        Err(resp) => return *resp,
+    };
 
-    let penalty = params.penalty.unwrap_or(5.0);
+    let penalty = params.penalty.unwrap_or(DEFAULT_PENALTY);
+    let (from, to) = ([from[0], from[1]], [to[0], to[1]]);
 
-    let result = route_pipeline(
-        &state.graph,
-        &state.classifier,
-        &mut state.router.lock().unwrap(),
-        [from[0], from[1]],
-        [to[0], to[1]],
-        penalty,
-    );
+    let result = tokio::task::spawn_blocking(move || {
+        state.routers.with(|router| {
+            route_pipeline(&state.graph, &state.classifier, router, from, to, penalty)
+        })
+    })
+    .await
+    .ok()
+    .flatten();
 
     match result {
         None => {
@@ -204,107 +297,109 @@ async fn route_handler(
                 r.distance_km as u64, total_ms
             );
 
-            let collection = GeoJsonCollection {
-                r#type: "FeatureCollection",
-                features: vec![
-                    make_feature(r.raw, "raw", "#ff6600", serde_json::json!({
-                        "distanceKm": r.distance_km as u64,
-                        "nodesExplored": r.nodes_explored,
-                        "timeMs": total_ms as u64,
-                    })),
-                    make_feature(r.los, "los", "#00ccff", serde_json::json!({})),
-                    make_feature(r.smoothed, "final", "#ff4444", serde_json::json!({})),
-                ],
-            };
-
-            (StatusCode::OK, Json(serde_json::json!(collection))).into_response()
+            let summary = serde_json::json!({
+                "distanceKm": r.distance_km.round() as u64,
+                "nodesExplored": r.nodes_explored,
+                "timeMs": total_ms as u64,
+            });
+            let body = collection(r.raw, r.los, r.smoothed, summary, final_only);
+            (StatusCode::OK, Json(serde_json::json!(body))).into_response()
         }
     }
+}
+
+struct MultiRoute {
+    raw: Vec<[f64; 2]>,
+    los: Vec<[f64; 2]>,
+    smoothed: Vec<[f64; 2]>,
+    distance_km: f64,
+    nodes_explored: usize,
+}
+
+fn route_multi(state: &AppState, ports: &[[f64; 2]], penalty: f32) -> Result<MultiRoute, usize> {
+    let mut out = MultiRoute {
+        raw: Vec::new(),
+        los: Vec::new(),
+        smoothed: Vec::new(),
+        distance_km: 0.0,
+        nodes_explored: 0,
+    };
+    let mut anchor_lon: Option<f64> = None;
+
+    for (i, leg) in ports.windows(2).enumerate() {
+        let routed = state.routers.with(|router| {
+            route_pipeline(&state.graph, &state.classifier, router, leg[0], leg[1], penalty)
+        });
+        let Some(mut r) = routed else { return Err(i + 1) };
+
+        if let (Some(a), Some(first)) = (anchor_lon, r.raw.first().copied()) {
+            let shift = ((a - first[0]) / 360.0).round() * 360.0;
+            if shift != 0.0 {
+                for p in r.raw.iter_mut().chain(r.los.iter_mut()).chain(r.smoothed.iter_mut()) {
+                    p[0] += shift;
+                }
+            }
+        }
+        anchor_lon = r.smoothed.last().or_else(|| r.raw.last()).map(|p| p[0]);
+
+        let skip = usize::from(i > 0);
+        out.raw.extend_from_slice(&r.raw[skip.min(r.raw.len())..]);
+        out.los.extend_from_slice(&r.los[skip.min(r.los.len())..]);
+        out.smoothed.extend_from_slice(&r.smoothed[skip.min(r.smoothed.len())..]);
+        out.distance_km += r.distance_km;
+        out.nodes_explored += r.nodes_explored;
+    }
+    Ok(out)
 }
 
 async fn multi_route_handler(
     State(state): State<Arc<AppState>>,
     Json(body): Json<MultiRouteBody>,
-) -> impl IntoResponse {
+) -> Response {
     let t0 = Instant::now();
 
     if body.ports.len() < 2 {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Need ≥2 ports"}))).into_response();
     }
+    let final_only = match wants_final_only(body.geometry.as_deref()) {
+        Ok(f) => f,
+        Err(resp) => return *resp,
+    };
 
-    let penalty = body.penalty.unwrap_or(5.0);
-    let mut raw_all: Vec<[f64; 2]> = Vec::new();
-    let mut los_all: Vec<[f64; 2]> = Vec::new();
-    let mut final_all: Vec<[f64; 2]> = Vec::new();
-    let mut total_distance = 0.0f64;
-    let mut total_nodes = 0usize;
-    // Longitude of the last emitted point, used to keep successive legs
-    // continuous across the antimeridian (each leg's path is unwrapped on its
-    // own; this stitches leg N's start to leg N-1's end).
-    let mut anchor_lon: Option<f64> = None;
+    let penalty = body.penalty.unwrap_or(DEFAULT_PENALTY);
+    let legs = body.ports.len() - 1;
+    let ports = body.ports;
+    let result = tokio::task::spawn_blocking(move || route_multi(&state, &ports, penalty)).await;
 
-    for i in 0..body.ports.len() - 1 {
-        let from = body.ports[i];
-        let to = body.ports[i + 1];
-
-        let result = state.router.lock().unwrap().find_route(&state.graph, &state.classifier, from[0], from[1], to[0], to[1], penalty);
-        match result {
-            None => {
-                return (StatusCode::OK, Json(serde_json::json!({
-                    "error": format!("No route for leg {}", i + 1)
-                }))).into_response();
-            }
-            Some(mut route) => {
-                // Shift this whole leg by a multiple of 360° so its first point
-                // is within 180° of the previous leg's last point.
-                if let (Some(a), Some(first)) = (anchor_lon, route.path.first().copied()) {
-                    let mut shift = 0.0;
-                    let mut d = first[0] - a;
-                    while d > 180.0 { shift -= 360.0; d -= 360.0; }
-                    while d < -180.0 { shift += 360.0; d += 360.0; }
-                    if shift != 0.0 {
-                        for p in route.path.iter_mut() { p[0] += shift; }
-                    }
-                }
-
-                let los = los::simplify(&route.path, &state.classifier, 0.5);
-                let final_path = chaikin_smooth(&los, 4, &state.classifier);
-
-                anchor_lon = final_path.last().or_else(|| route.path.last()).map(|p| p[0]);
-
-                let skip = if i == 0 { 0 } else { 1 };
-                raw_all.extend_from_slice(&route.path[skip..]);
-                los_all.extend_from_slice(&los[skip..]);
-                final_all.extend_from_slice(&final_path[skip..]);
-                total_distance += route.distance_km;
-                total_nodes += route.nodes_explored;
-            }
+    let r = match result {
+        Ok(Ok(r)) => r,
+        Ok(Err(leg)) => {
+            return (StatusCode::OK, Json(serde_json::json!({
+                "error": format!("No route for leg {}", leg)
+            }))).into_response();
         }
-    }
+        Err(_) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": "Routing failed"})))
+                .into_response();
+        }
+    };
 
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     println!(
         "  Multi: {} legs, raw={} → los={} → final={} pts, {}km in {:.0}ms",
-        body.ports.len() - 1, raw_all.len(), los_all.len(), final_all.len(),
-        total_distance as u64, total_ms
+        legs, r.raw.len(), r.los.len(), r.smoothed.len(),
+        r.distance_km as u64, total_ms
     );
 
-    let collection = GeoJsonCollection {
-        r#type: "FeatureCollection",
-        features: vec![
-            make_feature(raw_all, "raw", "#ff6600", serde_json::json!({
-                "distanceKm": total_distance as u64,
-                "nodesExplored": total_nodes,
-                "timeMs": total_ms as u64,
-                "legs": body.ports.len() - 1,
-            })),
-            make_feature(los_all, "los", "#00ccff", serde_json::json!({})),
-            make_feature(final_all, "final", "#ff4444", serde_json::json!({})),
-        ],
-    };
-
-    (StatusCode::OK, Json(serde_json::json!(collection))).into_response()
+    let summary = serde_json::json!({
+        "distanceKm": r.distance_km.round() as u64,
+        "nodesExplored": r.nodes_explored,
+        "timeMs": total_ms as u64,
+        "legs": legs,
+    });
+    let body = collection(r.raw, r.los, r.smoothed, summary, final_only);
+    (StatusCode::OK, Json(serde_json::json!(body))).into_response()
 }
 
 pub async fn run(state: Arc<AppState>) {
@@ -323,4 +418,44 @@ pub async fn run(state: Arc<AppState>) {
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     println!("   Viewer: http://localhost:{}/viewer", port);
     axum::serve(listener, app).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaikin_does_not_cut_a_corner_across_an_island_the_raster_misses() {
+        let c = crate::los::tests::sliver_island();
+        let path = [[10.25, 9.95], [10.55, 10.002], [10.25, 10.05]];
+        let smoothed = chaikin_smooth(&path, 4, &c);
+        assert!(smoothed.len() > 3, "the corner is still smoothed");
+        for w in smoothed.windows(2) {
+            assert!(c.segment_clear(w[0], w[1]), "segment {:?} crosses the island", w);
+        }
+    }
+
+    #[test]
+    fn line_km_is_the_geodesic_length() {
+        let line = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+        let want = haversine_km(0.0, 0.0, 1.0, 0.0) + haversine_km(1.0, 0.0, 1.0, 1.0);
+        assert!((line_km(&line) - want).abs() < 1e-9);
+    }
+
+    #[test]
+    fn router_pool_never_exceeds_its_cap() {
+        let pool = Arc::new(RouterPool::new(4, 2));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let pool = Arc::clone(&pool);
+                std::thread::spawn(move || pool.with(|_| std::thread::sleep(std::time::Duration::from_millis(5))))
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let idle = pool.idle.lock().unwrap();
+        assert_eq!(idle.1, 2);
+        assert_eq!(idle.0.len(), 2);
+    }
 }

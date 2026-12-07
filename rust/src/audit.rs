@@ -273,6 +273,30 @@ mod tests {
         })
     }
 
+    /// Every port in the fixture becomes a graph node with a link into the
+    /// component the router uses. A port left out of the graph snaps to
+    /// whatever water is nearest, however far away.
+    #[test]
+    #[ignore = "needs the full routing graph; run with --ignored"]
+    fn every_port_has_a_port_node() {
+        let w = world();
+        let missing: Vec<&Port> = w
+            .ports
+            .iter()
+            .filter(|p| {
+                let n = w.graph.find_nearest(p.lon, p.lat);
+                crate::router::haversine_km(p.lon, p.lat, w.graph.lon(n), w.graph.lat(n)) > 0.01
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{} of {} ports have no linked port node: {}",
+            missing.len(),
+            w.ports.len(),
+            missing.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "),
+        );
+    }
+
     /// The property that matters for the drawn line: every port must attach to
     /// the graph over open water, so `stitch_endpoints` can put the real port
     /// coordinate on the polyline. A port without a clear connector draws a
