@@ -6,6 +6,7 @@
 # corrected, then regenerate the baseline:
 #
 #   scripts/export-ports.sh
+#   uv run scripts/build-waterways.py --regenerate
 #   cd rust && ./target/release/marlin audit --write-baseline
 #
 # Requires DATABASE_URL (or pass a connection string as $1).
