@@ -185,7 +185,7 @@ pub fn route_pipeline(
     penalty: f32,
 ) -> Option<RoutedPath> {
     let route = router.find_route(graph, classifier, from[0], from[1], to[0], to[1], penalty)?;
-    let los = los::simplify(&route.path, classifier, 0.5);
+    let los = los::simplify(&route.path, &route.on_lane, classifier, 0.5);
     let smoothed = chaikin_smooth(&los, 4, classifier);
     Some(RoutedPath {
         raw: route.path,

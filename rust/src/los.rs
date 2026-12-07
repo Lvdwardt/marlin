@@ -8,6 +8,7 @@ use crate::router::BERTH_KM;
 /// (just a bbox R-tree query). Only coastal segments pay the 1km sampling cost.
 pub fn simplify(
     path: &[[f64; 2]],
+    on_lane: &[bool],
     classifier: &LandClassifier,
     _interval_km: f64,
 ) -> Vec<[f64; 2]> {
@@ -27,6 +28,7 @@ pub fn simplify(
             let replaced = corridor_land[j] - corridor_land[current];
             if can_skip(&path[current], &path[j], classifier, current == 0, j == n - 1)
                 && !adds_corridor_land(classifier, path[current], path[j], replaced)
+                && keeps_to_lanes(&path[current..=j], &on_lane[current..=j])
             {
                 best = j;
             } else {
@@ -39,6 +41,24 @@ pub fn simplify(
     }
 
     result
+}
+
+/// How far a straightened line may pass from a lane node it replaces.
+pub const LANE_KEEP_KM: f64 = 0.3;
+
+/// True when the chord from the first to the last point of `stretch` passes
+/// within `LANE_KEEP_KM` of every lane node in between, so straightening the
+/// stretch does not pull the route off the lane ships sail.
+pub fn keeps_to_lanes(stretch: &[[f64; 2]], on_lane: &[bool]) -> bool {
+    let (a, b) = (stretch[0], stretch[stretch.len() - 1]);
+    let k = ((a[1] + b[1]) / 2.0).to_radians().cos();
+    let (dx, dy) = ((b[0] - a[0]) * k, b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    stretch.iter().zip(on_lane).skip(1).take(stretch.len().saturating_sub(2)).filter(|(_, lane)| **lane).all(|(p, _)| {
+        let (px, py) = ((p[0] - a[0]) * k, p[1] - a[1]);
+        let t = if len2 > 0.0 { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        ((px - t * dx).powi(2) + (py - t * dy).powi(2)).sqrt() * 111.0 <= LANE_KEEP_KM
+    })
 }
 
 /// Running total of the polygon land each segment of `path` covers inside
@@ -178,10 +198,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn straightening_keeps_close_to_the_lane_nodes_it_drops() {
+        let bend = [[0.0, 0.0], [0.5, 0.05], [1.0, 0.0]];
+        assert!(!keeps_to_lanes(&bend, &[false, true, false]), "5km off the lane");
+        assert!(keeps_to_lanes(&bend, &[false, false, false]), "a cell node may be cut");
+        assert!(keeps_to_lanes(&[[0.0, 0.0], [0.5, 0.002], [1.0, 0.0]], &[false, true, false]), "0.2km off is on the lane");
+    }
+
+    #[test]
     fn line_of_sight_does_not_cut_an_island_the_raster_misses() {
         let c = sliver_island();
         assert!(!c.is_land(10.25, 10.002), "fixture: the raster must not see the sliver");
         let path = [[10.25, 9.95], [10.55, 10.002], [10.25, 10.05]];
-        assert_eq!(simplify(&path, &c, 0.5).len(), 3);
+        assert_eq!(simplify(&path, &[false; 3], &c, 0.5).len(), 3);
     }
 }
