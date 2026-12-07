@@ -178,11 +178,14 @@ impl Router {
 
         let mut nodes_explored = 0usize;
         let mut found = None;
-        while let Some((_, node)) = open.pop() {
+        while let Some((key, node)) = open.pop() {
             let cur = node as usize;
+            if found.is_some() && key > self.entries[end].g_score + SETTLE_KM {
+                break;
+            }
             if cur == end {
                 found = Some(nodes_explored);
-                break;
+                continue;
             }
             let cur_g = {
                 let e = self.get(cur);
@@ -190,6 +193,9 @@ impl Router {
                 e.tag |= 1;
                 e.g_score
             };
+            if found.is_some() && cur_g + heuristic(cur) >= self.entries[end].g_score {
+                continue;
+            }
             nodes_explored += 1;
             if nodes_explored >= MAX_STEPS {
                 eprintln!("A* cap hit after {nodes_explored} nodes");
@@ -198,9 +204,10 @@ impl Router {
             for (neighbor, base_w, dr) in graph.edges(cur) {
                 let tentative_g = cur_g + edge_weight(base_w, dr, coastal_penalty) as f64;
                 let nb = self.get(neighbor);
-                if nb.tag & 1 == 0 && tentative_g < nb.g_score {
+                if tentative_g < nb.g_score {
                     nb.g_score = tentative_g;
                     nb.came_from = cur as u32;
+                    nb.tag &= !1;
                     open.push(tentative_g + heuristic(neighbor), neighbor as u32);
                 }
             }
@@ -248,6 +255,13 @@ const HEURISTIC_SCALE: f64 = LANE_COST as f64;
 const ALT_HAVERSINE_SCALE: f64 = 0.57;
 
 const MAX_STEPS: usize = 5_000_000;
+
+/// The landmark distances are stored as f32, so the bound can be off by a
+/// few metres between neighbours. A node reached cheaper after it was closed
+/// is opened again, and once the target is reached the search runs on over
+/// every entry within this many km of its cost, so the path is the exact
+/// cheapest one and not whichever of two near-equal paths closed first.
+const SETTLE_KM: f64 = 0.01;
 
 /// How many candidate nodes to consider when snapping a port to the graph.
 const SNAP_CANDIDATES: usize = 16;
@@ -445,6 +459,51 @@ mod tests {
     fn all_water() -> LandClassifier {
         let p = temp_file("sr_test_water.geojson.json", r#"{"features":[]}"#);
         LandClassifier::load(&p).unwrap()
+    }
+
+    /// A 15 x 15 grid at 0.1 degree spacing: a lane along row 7, a strip of
+    /// tight coastal cells across column 5.
+    fn grid_graph() -> Graph {
+        let n = 15;
+        let id = |c: usize, r: usize| r * n + c;
+        let mut nodes = Vec::new();
+        for r in 0..n {
+            for c in 0..n {
+                let depth = if r == 7 { 0.0 } else if c == 5 && r > 2 { 16.0 } else { 4.0 };
+                nodes.extend([-40.0 + 0.1 * c as f64, 36.0 + 0.1 * r as f64, depth]);
+            }
+        }
+        let mut edges = Vec::new();
+        for r in 0..n {
+            for c in 0..n {
+                for (c2, r2) in [(c + 1, r), (c, r + 1)] {
+                    if c2 < n && r2 < n {
+                        let (a, b) = (id(c, r), id(c2, r2));
+                        let km = haversine_km(nodes[a * 3], nodes[a * 3 + 1], nodes[b * 3], nodes[b * 3 + 1]);
+                        edges.extend([a as f64, b as f64, (km * 10.0).ceil()]);
+                    }
+                }
+            }
+        }
+        let json = serde_json::json!({"nodeCount": n * n, "edgeCount": edges.len() / 3, "nodes": nodes, "edges": edges});
+        Graph::load(&temp_file("sr_test_grid.json", &json.to_string())).unwrap()
+    }
+
+    #[test]
+    fn landmarks_change_the_work_not_the_cost() {
+        let mut graph = grid_graph();
+        let classifier = all_water();
+        let ends = [([-40.0, 36.0], [-38.6, 37.4]), ([-38.6, 36.1], [-40.0, 37.3]), ([-39.9, 37.4], [-39.0, 36.0])];
+        let plain: Vec<_> = ends
+            .iter()
+            .map(|(a, b)| Router::new(graph.node_count).find_route(&graph, &classifier, a[0], a[1], b[0], b[1], 8.0).unwrap())
+            .collect();
+        graph.landmarks = Some(crate::landmarks::Landmarks::compute(&graph, 2));
+        for ((a, b), p) in ends.iter().zip(&plain) {
+            let r = Router::new(graph.node_count).find_route(&graph, &classifier, a[0], a[1], b[0], b[1], 8.0).unwrap();
+            assert!((r.distance_km - p.distance_km).abs() < 1e-9, "{a:?} -> {b:?}: {} vs {}", r.distance_km, p.distance_km);
+            assert!(r.nodes_explored <= p.nodes_explored);
+        }
     }
 
     /// Two open-ocean nodes at lat 36, joined by one edge.

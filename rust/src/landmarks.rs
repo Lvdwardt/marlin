@@ -17,20 +17,24 @@ pub const SITES: [[f64; 2]; K] = [
 
 pub const K: usize = 8;
 
-/// The coastal penalty the landmark distances are computed with. Edge weights
-/// only grow with the penalty, so the bound holds for any request at or above it.
-pub const PENALTY: f32 = 1.0;
+/// The coastal penalty the landmark distances are computed with: the server
+/// default. Edge weights only grow with the penalty, so the bound holds for
+/// any request at or above it.
+pub const PENALTY: f32 = crate::server::DEFAULT_PENALTY;
 
 /// Shortest-path distances from each landmark to every node, for the ALT
-/// lower bound `max |d(L, t) - d(L, v)|`.
+/// lower bound `max |d(L, t) - d(L, v)|`. Stored as f32, so the bound is
+/// lowered by the most that rounding can add to it.
 pub struct Landmarks {
     dist: Vec<[f32; K]>,
+    slack: f32,
 }
 
 /// The landmark bound towards one target node.
 pub struct Target<'a> {
     dist: &'a [[f32; K]],
     at: [f32; K],
+    slack: f32,
 }
 
 impl Target<'_> {
@@ -41,7 +45,7 @@ impl Target<'_> {
         for (d, at) in self.dist[v].iter().zip(&self.at) {
             b = b.max((d - at).abs());
         }
-        b as f64
+        (b - self.slack).max(0.0) as f64
     }
 }
 
@@ -67,17 +71,21 @@ impl Landmarks {
                 .collect();
             handles.into_iter().map(|h| h.join().expect("landmark thread")).collect()
         });
+        let mut longest = 0.0f32;
         for (i, d) in per_thread.into_iter().flatten() {
             for (row, x) in dist.iter_mut().zip(d) {
                 row[i] = x;
+                if x.is_finite() {
+                    longest = longest.max(x);
+                }
             }
         }
-        Landmarks { dist }
+        Landmarks { dist, slack: 4.0 * longest * f32::EPSILON }
     }
 
     /// The bound towards `target`.
     pub fn target(&self, target: usize) -> Target<'_> {
-        Target { dist: &self.dist, at: self.dist[target] }
+        Target { dist: &self.dist, at: self.dist[target], slack: self.slack }
     }
 }
 
@@ -116,10 +124,12 @@ mod tests {
         std::fs::write(&path, json).unwrap();
         let graph = Graph::load(path.to_str().unwrap()).unwrap();
         let lm = Landmarks::compute(&graph, 2);
+        assert!(PENALTY >= 1.0);
         let t = lm.target(2);
-        for (v, truth) in [(0, 222.0), (1, 111.0), (3, 157.0)] {
+        let truth = dijkstra(&graph, 2, &mut [0.0; 4], &mut RadixHeap::new());
+        for v in [0, 1, 3] {
             let b = t.bound(v);
-            assert!(b > 0.0 && b <= truth + 1e-3, "node {v}: bound {b}, distance {truth}");
+            assert!(b > 0.0 && b <= truth[v] as f64, "node {v}: bound {b}, distance {}", truth[v]);
         }
         assert_eq!(t.bound(2), 0.0);
     }
