@@ -359,15 +359,14 @@ type BuildChunk = (Vec<Vec<f64>>, Vec<[f64; 4]>, Vec<(u32, u32)>);
 impl SimplifiedGrid {
     fn build(rings: &[Ring]) -> Self {
         let chunks: Vec<BuildChunk> = rings
-            .par_chunks(256)
-            .map(|chunk| {
-                let mut local_row_xs: Vec<Vec<f64>> = (0..SIMP_ROWS).map(|_| Vec::new()).collect();
-                let mut local_segs: Vec<[f64; 4]> = Vec::new();
-                let mut local_pairs: Vec<(u32, u32)> = Vec::new();
-                for ring in chunk {
+            .par_iter()
+            .fold(
+                || ((0..SIMP_ROWS).map(|_| Vec::new()).collect::<Vec<Vec<f64>>>(), Vec::new(), Vec::new()),
+                |mut acc, ring| {
+                    let (ref mut local_row_xs, ref mut local_segs, ref mut local_pairs) = acc;
                     let n = ring.len();
                     if n < 3 {
-                        continue;
+                        return acc;
                     }
                     let closed = ring[0] == ring[n - 1];
                     let edge_count = if closed { n - 1 } else { n };
@@ -415,9 +414,9 @@ impl SimplifiedGrid {
                             });
                         }
                     }
-                }
-                (local_row_xs, local_segs, local_pairs)
-            })
+                    acc
+                },
+            )
             .collect();
 
         let total_segs: usize = chunks.iter().map(|c| c.1.len()).sum();
@@ -832,91 +831,112 @@ type Ring = Vec<[f64; 2]>;
 
 impl LandClassifier {
     pub fn load(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let data = fs::read_to_string(path)?;
-        let geojson: GeoJson = serde_json::from_str(&data)?;
+        let detail_path = std::path::Path::new(path).with_file_name(DETAIL_FILE);
+        let detail_str = detail_path.to_string_lossy().into_owned();
+        let has_detail = detail_path.exists();
 
-        let mut all_rings: Vec<Ring> = Vec::new();
-        let mut entries = Vec::new();
+        let (base_res, detail_res) = rayon::join(
+            || -> Result<_, String> {
+                let data = fs::read_to_string(path).map_err(|e| e.to_string())?;
+                let geojson: GeoJson = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+                drop(data);
 
-        for feature in geojson.features {
-            let polygon_groups = match feature.geometry {
-                Geometry::Polygon { coordinates } => vec![coordinates],
-                Geometry::MultiPolygon { coordinates } => coordinates,
-            };
+                let mut all_rings: Vec<Ring> = Vec::new();
+                let mut entries = Vec::new();
 
-            for poly_coords in polygon_groups {
-                for ring_coords in poly_coords {
-                    if ring_coords.len() < 3 { continue; }
+                for feature in geojson.features {
+                    let polygon_groups = match feature.geometry {
+                        Geometry::Polygon { coordinates } => vec![coordinates],
+                        Geometry::MultiPolygon { coordinates } => coordinates,
+                    };
 
-                    let (mut min_lon, mut min_lat) = (f64::MAX, f64::MAX);
-                    let (mut max_lon, mut max_lat) = (f64::MIN, f64::MIN);
-                    for c in &ring_coords {
-                        if c[0] < min_lon { min_lon = c[0]; }
-                        if c[1] < min_lat { min_lat = c[1]; }
-                        if c[0] > max_lon { max_lon = c[0]; }
-                        if c[1] > max_lat { max_lat = c[1]; }
+                    for poly_coords in polygon_groups {
+                        for ring_coords in poly_coords {
+                            if ring_coords.len() < 3 { continue; }
+
+                            let (mut min_lon, mut min_lat) = (f64::MAX, f64::MAX);
+                            let (mut max_lon, mut max_lat) = (f64::MIN, f64::MIN);
+                            for c in &ring_coords {
+                                if c[0] < min_lon { min_lon = c[0]; }
+                                if c[1] < min_lat { min_lat = c[1]; }
+                                if c[0] > max_lon { max_lon = c[0]; }
+                                if c[1] > max_lat { max_lat = c[1]; }
+                            }
+
+                            entries.push(RingEntry { min_lon, min_lat, max_lon, max_lat });
+                            all_rings.push(ring_coords);
+                        }
+                    }
+                }
+
+                let (tree, simplified) = rayon::join(
+                    || RTree::bulk_load(entries),
+                    || SimplifiedGrid::build(&all_rings),
+                );
+
+                let ways_path = std::path::Path::new(path)
+                    .parent()
+                    .map(|d| d.join("waterways.geojson").to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "waterways.geojson".into());
+                let ways = crate::waterways::load(&ways_path).unwrap_or_default();
+                let ways_fp = crate::waterways::fingerprint(&ways_path);
+
+                let cache_paths = raster_cache_paths(path);
+                let cached = cache_paths
+                    .iter()
+                    .find_map(|p| Self::load_raster_cache(p, ways_fp).ok());
+                let raster = if let Some(cached) = cached {
+                    println!("  Land raster loaded from cache ({} MB).",
+                        (cached.len() * 8) / 1_048_576);
+                    cached
+                } else {
+                    println!("  Building land raster {}×{} = {}M cells via scanline (one-time, ~5-15s)...",
+                        RASTER_COLS, RASTER_ROWS, (RASTER_COLS * RASTER_ROWS) / 1_000_000);
+
+                    let mut raster = Self::build_raster_scanline(&all_rings);
+
+                    if !ways.is_empty() {
+                        let cleared = Self::carve_waterways(&mut raster, &ways);
+                        println!(
+                            "  {} waterway corridors carved ({} raster cells opened)",
+                            ways.len(), cleared
+                        );
                     }
 
-                    entries.push(RingEntry { min_lon, min_lat, max_lon, max_lat });
-                    all_rings.push(ring_coords);
+                    let mut errors = Vec::new();
+                    match cache_paths.iter().find(|p| match Self::save_raster_cache(p, &raster, ways_fp) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            errors.push(format!("{}: {}", p, e));
+                            false
+                        }
+                    }) {
+                        Some(p) => println!("  Raster cached to: {}", p),
+                        None => eprintln!("  Warning: could not save raster cache: {}", errors.join("; ")),
+                    }
+                    raster
+                };
+                drop(all_rings);
+                Ok((tree, simplified, ways, raster))
+            },
+            || -> Result<Option<crate::detail::DetailLand>, String> {
+                if !has_detail {
+                    return Ok(None);
                 }
-            }
-        }
-
-        let tree = RTree::bulk_load(entries);
-        let simplified = SimplifiedGrid::build(&all_rings);
-
-        // Navigable corridors the polygons do not model. Looked up next to the
-        // land file so `generate` and `serve` always agree on them.
-        let ways_path = std::path::Path::new(path)
-            .parent()
-            .map(|d| d.join("waterways.geojson").to_string_lossy().into_owned())
-            .unwrap_or_else(|| "waterways.geojson".into());
-        let ways = crate::waterways::load(&ways_path).unwrap_or_default();
-        let ways_fp = crate::waterways::fingerprint(&ways_path);
-
-        let cache_paths = raster_cache_paths(path);
-        let cached = cache_paths
-            .iter()
-            .find_map(|p| Self::load_raster_cache(p, ways_fp).ok());
-        let raster = if let Some(cached) = cached {
-            println!("  Land raster loaded from cache ({} MB).",
-                (cached.len() * 8) / 1_048_576);
-            cached
-        } else {
-            println!("  Building land raster {}×{} = {}M cells via scanline (one-time, ~5-15s)...",
-                RASTER_COLS, RASTER_ROWS, (RASTER_COLS * RASTER_ROWS) / 1_000_000);
-
-            let mut raster = Self::build_raster_scanline(&all_rings);
-
-            if !ways.is_empty() {
-                let cleared = Self::carve_waterways(&mut raster, &ways);
+                let d = crate::detail::DetailLand::load(&detail_str).map_err(|e| e.to_string())?;
                 println!(
-                    "  {} waterway corridors carved ({} raster cells opened)",
-                    ways.len(), cleared
+                    "  Full-detail land: {} cells, {} segments, {} islets",
+                    d.cell_count(), d.segment_count(), d.islet_count()
                 );
-            }
+                Ok(Some(d))
+            },
+        );
 
-            let mut errors = Vec::new();
-            match cache_paths.iter().find(|p| match Self::save_raster_cache(p, &raster, ways_fp) {
-                Ok(()) => true,
-                Err(e) => {
-                    errors.push(format!("{}: {}", p, e));
-                    false
-                }
-            }) {
-                Some(p) => println!("  Raster cached to: {}", p),
-                None => eprintln!("  Warning: could not save raster cache: {}", errors.join("; ")),
-            }
-            raster
-        };
+        let (tree, simplified, ways, raster) = base_res?;
+        let detail = detail_res?;
 
         let mut corridor_entries: Vec<CorridorSeg> = Vec::new();
         for w in &ways {
-            // Carving works on whole raster cells, so the channel that actually
-            // ends up open is up to half a cell wider than the declared width.
-            // Match that here or the two disagree: the router happily follows a
-            // carved cell the precise test then calls land.
             let hw = (w.half_width_km + RASTER_CELL * 111.0 / 2.0) / 111.0;
             for seg in w.points.windows(2) {
                 let (a, b) = (seg[0], seg[1]);
@@ -933,18 +953,6 @@ impl LandClassifier {
             }
         }
         let corridor_lines = ways.iter().map(|w| w.points.clone()).collect();
-
-        let detail_path = std::path::Path::new(path).with_file_name(DETAIL_FILE);
-        let detail = if detail_path.exists() {
-            let d = crate::detail::DetailLand::load(&detail_path.to_string_lossy())?;
-            println!(
-                "  Full-detail land: {} cells, {} segments, {} islets",
-                d.cell_count(), d.segment_count(), d.islet_count()
-            );
-            Some(d)
-        } else {
-            None
-        };
 
         println!(
             "  Simplified land grid: {} boundary cells, {} segments",
