@@ -15,7 +15,6 @@ const RASTER_COLS: usize = (360.0 / RASTER_CELL) as usize; // 18,000
 const RASTER_ROWS: usize = (180.0 / RASTER_CELL) as usize; //  9,000
 const RASTER_MAGIC: u64 = 0x5345415F52415354; // "SEA_RAST"
 const RASTER_VERSION: u32 = 4;
-const EDGE_SLACK_KM: f64 = 0.5;
 const DRAWN_KM: f64 = 0.15;
 /// Full-detail land near ports and corridors, looked up next to the land file.
 pub const DETAIL_FILE: &str = "land-detail.bin";
@@ -24,7 +23,6 @@ pub const DETAIL_FILE: &str = "land-detail.bin";
 enum Width {
     Carved,
     Decree,
-    Edge,
     Drawn,
 }
 
@@ -554,7 +552,6 @@ impl LandClassifier {
             }
             let hw = match width {
                 Width::Carved | Width::Decree => seg.half_width_deg_lat,
-                Width::Edge => seg.declared_half_width_deg_lat + EDGE_SLACK_KM / 111.0,
                 Width::Drawn => seg.declared_half_width_deg_lat.min(DRAWN_KM / 111.0),
             };
             if (qx * qx + qy * qy).sqrt() <= hw {
@@ -678,10 +675,10 @@ impl LandClassifier {
     /// fractions `(t0, t1)` of the way from `a` to `b`, in order. Exact: built
     /// from the segment's crossings with every ring edge plus one containment
     /// test at `a`, so a 50m causeway counts the same as a continent. Corridor
-    /// water is not land up to 0.5km past the declared half-width, short of the
-    /// 1.1km the raster carves. Longitudes may be unwrapped past ±180.
+    /// water counts at drawn width, so on a river the coastline maps as land
+    /// edges keep to the centreline chain. Longitudes may be unwrapped past ±180.
     pub fn land_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
-        self.runs(a, b, Width::Edge)
+        self.runs(a, b, Width::Drawn)
     }
 
     /// Length in km of the segment `a`→`b` that `land_runs` calls land.
@@ -1044,7 +1041,8 @@ pub(crate) mod tests {
         let c = fjord("corridor_river", false);
         assert!(!c.is_land_precise(10.1, 50.05));
         assert!(!c.is_land_precise(10.1, 50.06));
-        assert!(c.segment_clear([10.05, 50.05], [10.15, 50.06]));
+        assert!(c.segment_clear([10.05, 50.05], [10.15, 50.05]));
+        assert!(!c.segment_clear([10.05, 50.05], [10.15, 50.06]), "an edge across the band cuts the bank");
     }
 
     const THIN_ISLAND: &str = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
@@ -1109,7 +1107,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn edges_get_half_a_kilometre_of_bank_and_drawn_lines_none() {
+    fn edges_and_drawn_lines_keep_to_the_centreline() {
         let block = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
             [[[20.0,20.0],[21.0,20.0],[21.0,21.0],[20.0,21.0],[20.0,20.0]]]}}]}"#;
         let river = r#"{"features":[{"properties":{"name":"river","halfWidthKm":0.3},
@@ -1117,8 +1115,8 @@ pub(crate) mod tests {
         let c = fixture("land_runs_slack", block, Some(river));
         let off = |km: f64| 20.5 + km / 111.0;
         assert!(c.in_corridor(20.2, off(1.2)), "the carved raster reaches 1.4km out");
-        assert!(c.segment_clear([20.1, off(0.7)], [20.3, off(0.7)]), "an edge 0.7km off the centreline");
-        assert!(!c.segment_clear([20.1, off(1.0)], [20.3, off(1.0)]), "an edge 1km off the centreline");
+        assert!(c.segment_clear([20.1, off(0.1)], [20.3, off(0.1)]), "an edge 0.1km off the centreline");
+        assert!(!c.segment_clear([20.1, off(0.3)], [20.3, off(0.3)]), "an edge inside the declared width but off the centreline");
         assert!(!c.drawn_segment_clear([20.1, off(0.5)], [20.3, off(0.5)], false, false, 0.0),
             "a drawn line keeps to the declared 0.3km");
     }
