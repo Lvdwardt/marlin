@@ -276,6 +276,10 @@ cd rust && cargo run --release -- audit
   over up to 1km of land, and each km of it costs 10km, so the router picks the
   link that crosses the least. A port within 1.5km of a canal waypoint links to
   it whatever the land data says, since lock chambers are land in the polygons
+- **Stranded ports** — piers in the full-detail coastline can cut a harbour
+  basin or river mouth off the main graph. A port whose node lands in such a
+  component gets the shortest clear link from it to the main graph within 5km,
+  or else one that hops at most 0.5km of land at the quay rate
 
 ## Performance
 
