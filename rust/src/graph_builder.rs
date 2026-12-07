@@ -105,15 +105,14 @@ pub struct GraphOutput {
 const PORT_LINK_MAX_KM: f64 = 60.0;
 /// How many nearby nodes a port links to, when the connector stays in water.
 const PORT_LINKS: usize = 6;
+/// How many clear links a port weighs before picking: the nearest
+/// `PORT_LINKS`, plus the one that crosses the least quay.
+const PORT_LINK_CANDIDATES: usize = 24;
 /// A berth inside a basin closed by breakwaters has no clear straight line
 /// out. It then gets one link that hops at most this much land.
 const MOLE_HOP_KM: f64 = 0.5;
 const MOLE_HOP_SEARCH_KM: f64 = 15.0;
 
-fn land_km(classifier: &LandClassifier, a: [f64; 2], b: [f64; 2]) -> f64 {
-    let total = haversine_km(a[0], a[1], b[0], b[1]);
-    classifier.land_runs(a, b).iter().map(|(t0, t1)| (t1 - t0) * total).sum()
-}
 /// True if the straight line from a port to a water node stays in water once
 /// it has left the quay the port sits on. The same test the router uses, so a
 /// link that exists in the graph is one the router will actually accept.
@@ -372,17 +371,27 @@ pub fn build_graph(
         let pt = [port.lon, port.lat];
         let port_id = flat_nodes.len() / 3;
 
+        let candidates: Vec<(u32, f64, f64)> = all_tree
+            .nearest_neighbor_iter(&[pt[0], pt[1]])
+            .map(|nn| (nn.id, haversine_km(pt[0], pt[1], nn.lon, nn.lat), [nn.lon, nn.lat]))
+            .take_while(|&(_, dist, _)| dist <= PORT_LINK_MAX_KM)
+            .filter(|&(_, _, node)| port_connector_clear(classifier, pt, node))
+            .take(PORT_LINK_CANDIDATES)
+            .map(|(id, dist, node)| (id, dist, classifier.land_km(pt, node)))
+            .collect();
+        let driest = candidates
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1 .2, a.1 .1).partial_cmp(&(b.1 .2, b.1 .1)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i);
         let mut links = 0usize;
-        for nn in all_tree.nearest_neighbor_iter(&[pt[0], pt[1]]) {
-            let dist = haversine_km(pt[0], pt[1], nn.lon, nn.lat);
-            if dist > PORT_LINK_MAX_KM { break; }
-            if !port_connector_clear(classifier, pt, [nn.lon, nn.lat]) { continue; }
+        for (i, &(id, dist, land)) in candidates.iter().enumerate() {
+            if i >= PORT_LINKS && Some(i) != driest { continue; }
             flat_edges.push(port_id as f64);
-            flat_edges.push(nn.id as f64);
-            flat_edges.push((dist * 10.0).round().max(1.0));
+            flat_edges.push(id as f64);
+            flat_edges.push(((dist + crate::router::QUAY_COST * land) * 10.0).round().max(1.0));
             port_edges_added += 1;
             links += 1;
-            if links >= PORT_LINKS { break; }
         }
 
         if links == 0 {
@@ -390,7 +399,7 @@ pub fn build_graph(
                 .nearest_neighbor_iter(&[pt[0], pt[1]])
                 .map(|nn| (nn.id, haversine_km(pt[0], pt[1], nn.lon, nn.lat), [nn.lon, nn.lat]))
                 .take_while(|&(_, dist, _)| dist <= MOLE_HOP_SEARCH_KM)
-                .map(|(id, dist, node)| (id, dist, land_km(classifier, pt, node)))
+                .map(|(id, dist, node)| (id, dist, classifier.land_km(pt, node)))
                 .filter(|&(_, _, land)| land <= MOLE_HOP_KM)
                 .min_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap_or(std::cmp::Ordering::Equal))
                 .map(|(id, dist, _)| (id, dist));
@@ -672,6 +681,30 @@ mod tests {
             .collect();
         assert!(linked.contains(&[-79.92, 9.272]),
             "the port links to the Gatun Locks waypoint, not via the Atlantic entrance");
+    }
+
+    #[test]
+    fn a_port_link_across_the_quay_costs_more_than_one_off_its_end() {
+        let quay = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[10.0,10.0],[10.02,10.0],[10.02,10.008],[10.0,10.008],[10.0,10.0]]]}}]}"#;
+        let p = temp_file("gb_test_quay.geojson.json", quay);
+        let c = LandClassifier::load(&p).unwrap();
+        let cell = |lon: f64, lat: f64| WaterLeaf {
+            min_lon: lon - 0.001, min_lat: lat - 0.001, max_lon: lon + 0.001, max_lat: lat + 0.001, depth: 16,
+        };
+        let across = [10.01, 9.995];
+        let off_the_end = [10.01, 10.02];
+        let berth = crate::audit::Port { name: "Pier".into(), country: "XX".into(), lat: 10.0075, lon: 10.01, days: 1 };
+        let out = build_graph(&[cell(across[0], across[1]), cell(off_the_end[0], off_the_end[1])], &c, &[berth]);
+        let port_id = out.node_count as f64 - 1.0;
+        let weight_to = |node: [f64; 2]| out.edges.chunks_exact(3)
+            .find(|e| e[0] == port_id
+                && (out.nodes[e[1] as usize * 3] - node[0]).abs() < 1e-6
+                && (out.nodes[e[1] as usize * 3 + 1] - node[1]).abs() < 1e-6)
+            .map(|e| e[2])
+            .expect("linked");
+        assert!(weight_to(off_the_end) < weight_to(across),
+            "0.8km across the quay must cost more than the 1.4km link that leaves it after 50m");
     }
 
     #[test]
