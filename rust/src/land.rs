@@ -771,10 +771,10 @@ impl LandClassifier {
     }
 
     /// True when the segment `a`→`b`, a line that will be drawn as it is, is
-    /// in water except for a berth at either end: a port pin sits on its quay
-    /// or in a dock basin, so land within `berth_km` of a flagged end is
-    /// allowed. Any land further out, such as a mole well past the quay,
-    /// fails it. Corridor water counts only within 150m of the
+    /// in water except for a berth at either end: a port pin sits on its quay,
+    /// so the land run that starts at a flagged end may be up to `berth_km`
+    /// long. Any other land, such as a mole the line crosses after leaving the
+    /// quay, fails it. Corridor water counts only within 150m of the
     /// centreline, since a straight line anywhere else in the band cuts the
     /// bends of the fjord or river the corridor follows.
     pub fn drawn_segment_clear(
@@ -899,7 +899,9 @@ fn berths_only(runs: &[(f64, f64)], a: [f64; 2], b: [f64; 2], a_berth: bool, b_b
     }
     let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
     let berth_t = if total > 0.0 { berth_km / total } else { 1.0 };
-    runs.iter().all(|&(t0, t1)| (a_berth && t1 <= berth_t) || (b_berth && t0 >= 1.0 - berth_t))
+    runs.iter().all(|&(t0, t1)| {
+        (a_berth && t0 <= 0.0 && t1 <= berth_t) || (b_berth && t1 >= 1.0 && t0 >= 1.0 - berth_t)
+    })
 }
 
 #[inline]
@@ -1081,9 +1083,8 @@ pub(crate) mod tests {
         assert!(!c.drawn_segment_clear(inland, [9.9, 10.25], true, false, 0.05),
             "a quay run longer than the berth allowance fails");
         let in_basin = [10.006, 10.25];
-        assert!(c.drawn_segment_clear(in_basin, [10.05, 10.25], true, false, 0.6),
-            "a pin in a dock basin may cross the dock wall within the berth");
-        assert!(!c.drawn_segment_clear(in_basin, [10.05, 10.25], true, false, 0.3));
+        assert!(!c.drawn_segment_clear(in_basin, [10.05, 10.25], true, false, 0.6),
+            "a pin in water is no berth: the dock wall it crosses is a mole");
     }
 
     #[test]
