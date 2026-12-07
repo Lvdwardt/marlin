@@ -161,6 +161,7 @@ impl Router {
         self.reset();
         let (end_lon, end_lat) = (graph.lon(end), graph.lat(end));
         let alt = graph.landmarks.as_ref().filter(|_| coastal_penalty >= landmarks::PENALTY).map(|l| l.target(end));
+        let haversine_order = |v: usize| HEURISTIC_SCALE * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat);
         let heuristic = |v: usize| -> f64 {
             match &alt {
                 Some(a) => a.bound(v).max(CHEAPEST_KM_COST * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat)),
@@ -198,6 +199,7 @@ impl Router {
                 eprintln!("A* cap hit after {nodes_explored} nodes");
                 break;
             }
+            let mut cur_order = None;
             for (neighbor, base_w, dr) in graph.edges(cur) {
                 let tentative_g = cur_g + edge_weight(base_w, dr, coastal_penalty) as f64;
                 let nb = self.get(neighbor);
@@ -206,6 +208,13 @@ impl Router {
                     nb.came_from = cur as u32;
                     nb.tag &= !1;
                     open.push(tentative_g + heuristic(neighbor), neighbor as u32);
+                } else if tentative_g == nb.g_score && nb.came_from != u32::MAX {
+                    let held = nb.came_from as usize;
+                    let held_order = self.entries[held].g_score + haversine_order(held);
+                    let order = *cur_order.get_or_insert_with(|| cur_g + haversine_order(cur));
+                    if order < held_order {
+                        self.entries[neighbor].came_from = cur as u32;
+                    }
                 }
             }
         }
