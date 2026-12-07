@@ -108,9 +108,10 @@ The raster carves `halfWidthKm` + 1.1km so a cell straddling the bank still
 counts as water. That band is wider than the channel, so the graph also lays a
 chain of nodes 0.5km apart down each centreline, linked to clear cells within
 3km. Cells that are only water because of the carve get the deepest depth and
-pay the full coastal penalty, so routes take the chain. Edges count corridor
-water out to `halfWidthKm` + 0.5km. Drawn lines (simplification, smoothing,
-port links) get at most 150m past the bank.
+pay the full coastal penalty, so routes take the chain. Graph edges and drawn
+lines (simplification, smoothing, port links) count corridor water only within
+`halfWidthKm`, and at most 150m of the centreline, so a cell-to-cell edge
+cannot cut a bend.
 
 That only applies where the land polygons fill the channel, as they do a river.
 A stretch of corridor whose centreline is water in the full-detail coastline (a
@@ -219,7 +220,8 @@ real itineraries, exported read-only from the cruisello database, and
 `regression-pairs.json` the problems a sweep of main (9803d8e) found among
 them, clustered, plus named cases. `scripts/route_check.py` judges routes
 against real OSM water: a land check fails on any dry stretch of 0.1km or more
-that is not a berth of up to 0.5km at either end.
+that is not a berth of up to 0.5km at either end. An arc fails when the
+penalty 8 line strays over 60km from the penalty 1 line and is over 2% longer.
 
 ```bash
 uv run scripts/route_check.py score http://localhost:3001          # PASS/FAIL per cluster
