@@ -410,8 +410,6 @@ fn run_bench(args: &[String]) {
     bench::run(&graph, &classifier, pairs, out, penalty, threads);
 }
 
-/// Load the graph, then its landmarks alongside the land data so they add no
-/// time to startup.
 fn load_graph_and_land(data_dir: &str, with_landmarks: bool) -> (graph::Graph, land::LandClassifier) {
     let t0 = Instant::now();
     let mut graph = graph::Graph::load(&format!("{}/graph/sea-graph.json", data_dir)).expect("Failed to load graph");
@@ -442,10 +440,8 @@ fn load_graph_and_land(data_dir: &str, with_landmarks: bool) -> (graph::Graph, l
     (graph, classifier)
 }
 
-/// Points the leg cache may hold across all legs, about 16 bytes each.
 const LEG_CACHE_POINTS: usize = 2_000_000;
 
-/// Threads the landmark Dijkstras share while the land data loads.
 const LANDMARK_THREADS: usize = 2;
 
 fn router_pool_size() -> usize {
