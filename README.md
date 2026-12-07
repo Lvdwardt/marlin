@@ -82,7 +82,15 @@ up the Amazon, Sydney inside its own harbour.
 `data/waterways.geojson` lists those channels as LineStrings. The classifier
 paints each one into the land raster as water before the quadtree is built, so
 ordinary cells form along it and the graph builder wires them up like any other
-coastal water. Nothing downstream treats them specially.
+coastal water.
+
+The raster carves `halfWidthKm` + 1.1km so a cell straddling the bank still
+counts as water. That band is wider than the channel, so the graph also lays a
+chain of nodes 0.5km apart down each centreline, linked to clear cells within
+3km. Cells that are only water because of the carve get the deepest depth and
+pay the full coastal penalty, so routes take the chain. Edges count corridor
+water out to `halfWidthKm` + 0.5km. Drawn lines (simplification, smoothing,
+port links) get at most 150m past the bank.
 
 ```json
 {"type": "Feature",
@@ -192,7 +200,9 @@ cd rust && cargo run --release -- audit
 - **Exact segment test** — graph edges, port links, bridges, simplification and
   smoothing test each segment against the ring edges, so an island or mole
   narrower than a raster cell still blocks it. A port link may leave the quay
-  over up to 1km of land and no more
+  over up to 1km of land, and each km of it costs 10km, so the router picks the
+  link that crosses the least. A port within 1.5km of a canal waypoint links to
+  it whatever the land data says, since lock chambers are land in the polygons
 
 ## Performance
 
