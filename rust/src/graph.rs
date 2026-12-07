@@ -21,7 +21,7 @@ pub struct Graph {
     /// CSR edge depth ratios (pre-computed)
     pub depth_ratios: Vec<f32>,
     /// Spatial index for nearest-node lookup. Main component only.
-    pub spatial: RTree<NodeEntry>,
+    pub spatial: crate::node_index::NodeIndex,
     /// Connected-component id per node. `u32::MAX` for isolated nodes.
     pub component: Vec<u32>,
     /// The component the spatial index is built from.
@@ -181,7 +181,7 @@ impl Graph {
                 });
             }
         }
-        let spatial = RTree::bulk_load(entries);
+        let spatial = crate::node_index::NodeIndex::build(entries);
 
         println!("  maxDepth={}", max_depth);
 
@@ -209,12 +209,9 @@ impl Graph {
     #[inline]
     pub fn depth(&self, id: usize) -> f64 { self.nodes[id * 3 + 2] }
 
-    /// Find nearest connected node using R-tree (O(log n)).
+    /// Find the nearest node of the main component.
     pub fn find_nearest(&self, lon: f64, lat: f64) -> usize {
-        self.spatial
-            .nearest_neighbor(&[lon, lat])
-            .map(|e| e.id as usize)
-            .unwrap_or(0)
+        self.nearest_k(lon, lat, 1).first().copied().unwrap_or(0)
     }
 
     /// The `k` nearest connected nodes, increasing distance. Used to pick a snap
@@ -222,9 +219,9 @@ impl Graph {
     /// nearest node can sit on the far side of an island from a port).
     pub fn nearest_k(&self, lon: f64, lat: f64, k: usize) -> Vec<usize> {
         self.spatial
-            .nearest_neighbor_iter(&[lon, lat])
-            .take(k)
-            .map(|e| e.id as usize)
+            .nearest_k([lon, lat], k, |i| [self.lon(i as usize), self.lat(i as usize)])
+            .into_iter()
+            .map(|i| i as usize)
             .collect()
     }
 
