@@ -19,9 +19,10 @@ const DRAWN_KM: f64 = 0.15;
 /// Full-detail land near ports and corridors, looked up next to the land file.
 pub const DETAIL_FILE: &str = "land-detail.bin";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Width {
     Carved,
+    Decree,
     Edge,
     Drawn,
 }
@@ -58,6 +59,9 @@ pub struct CorridorSeg {
     pub half_width_deg_lat: f64,
     /// The half-width the corridor file declares, without the raster padding.
     pub declared_half_width_deg_lat: f64,
+    /// The centreline runs on water in the full-detail land, so the polygons
+    /// already model this stretch and the band must not overrule them.
+    pub sea: bool,
     min_lon: f64,
     min_lat: f64,
     max_lon: f64,
@@ -289,6 +293,7 @@ impl LandClassifier {
                     a, b,
                     half_width_deg_lat: hw,
                     declared_half_width_deg_lat: w.half_width_km / 111.0,
+                    sea: false,
                     min_lon: a[0].min(b[0]) - hw * 4.0,
                     min_lat: a[1].min(b[1]) - hw,
                     max_lon: a[0].max(b[0]) + hw * 4.0,
@@ -296,7 +301,6 @@ impl LandClassifier {
                 });
             }
         }
-        let corridor_segs = RTree::bulk_load(corridor_entries);
         let corridor_lines = ways.iter().map(|w| w.points.clone()).collect();
 
         let detail_path = std::path::Path::new(path).with_file_name(DETAIL_FILE);
@@ -316,10 +320,39 @@ impl LandClassifier {
             "  {} continental rings indexed as {} segments",
             coast_rings.len(), coast_seg_count
         );
-        Ok(LandClassifier {
+        let mut classifier = LandClassifier {
             tree, raster, island_rings, island_tree, coast_rings, coast_segs, island_segs,
-            corridor_segs, corridor_lines, detail,
-        })
+            corridor_segs: RTree::new(), corridor_lines, detail,
+        };
+        for seg in &mut corridor_entries {
+            seg.sea = classifier.centreline_on_water(seg.a, seg.b);
+        }
+        let sea = corridor_entries.iter().filter(|s| s.sea).count();
+        if sea > 0 {
+            println!("  {} of {} corridor segments run on mapped water", sea, corridor_entries.len());
+        }
+        classifier.corridor_segs = RTree::bulk_load(corridor_entries);
+        Ok(classifier)
+    }
+
+    /// True when the full-detail land covers `a`→`b` and has at most 30% of it
+    /// on land: a fjord, strait or harbour the coastline already maps.
+    fn centreline_on_water(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        let Some(detail) = &self.detail else {
+            return false;
+        };
+        let km = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
+        let n = ((km / 0.1).ceil() as usize).max(1);
+        let mut land = 0usize;
+        for i in 0..=n {
+            let p = lerp(a, b, i as f64 / n as f64);
+            match detail.contains(wrap_lon(p[0]), p[1]) {
+                Some(true) => land += 1,
+                Some(false) => {}
+                None => return false,
+            }
+        }
+        (land as f64) <= 0.3 * (n + 1) as f64
     }
 
     /// Scanline rasterization using even-odd rule.
@@ -515,8 +548,11 @@ impl LandClassifier {
             let len2 = dx * dx + dy * dy;
             let t = if len2 == 0.0 { 0.0 } else { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) };
             let (qx, qy) = (px - t * dx, py - t * dy);
+            if seg.sea && width != Width::Carved {
+                continue;
+            }
             let hw = match width {
-                Width::Carved => seg.half_width_deg_lat,
+                Width::Carved | Width::Decree => seg.half_width_deg_lat,
                 Width::Edge => seg.declared_half_width_deg_lat + EDGE_SLACK_KM / 111.0,
                 Width::Drawn => seg.declared_half_width_deg_lat.min(DRAWN_KM / 111.0),
             };
@@ -573,7 +609,7 @@ impl LandClassifier {
         // A carved corridor is water by decree. Exact ring geometry would say
         // land here (rivers are land in the source polygons), so this has to be
         // checked before anything else or port connectors up a river fail.
-        if self.in_corridor(lon, lat) {
+        if self.in_corridor_width(lon, lat, Width::Decree) {
             return false;
         }
         self.in_polygons(lon, lat)
@@ -735,10 +771,10 @@ impl LandClassifier {
     }
 
     /// True when the segment `a`→`b`, a line that will be drawn as it is, is
-    /// in water except for a berth at either end: a port pin sits on its quay,
-    /// so the land run that starts at a flagged end may be up to `berth_km`
-    /// long. Any other land, such as a mole the line crosses after leaving the
-    /// quay, fails it. Corridor water counts only within 150m of the
+    /// in water except for a berth at either end: a port pin sits on its quay
+    /// or in a dock basin, so land within `berth_km` of a flagged end is
+    /// allowed. Any land further out, such as a mole well past the quay,
+    /// fails it. Corridor water counts only within 150m of the
     /// centreline, since a straight line anywhere else in the band cuts the
     /// bends of the fjord or river the corridor follows.
     pub fn drawn_segment_clear(
@@ -863,9 +899,7 @@ fn berths_only(runs: &[(f64, f64)], a: [f64; 2], b: [f64; 2], a_berth: bool, b_b
     }
     let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
     let berth_t = if total > 0.0 { berth_km / total } else { 1.0 };
-    runs.iter().all(|&(t0, t1)| {
-        (a_berth && t0 <= 0.0 && t1 <= berth_t) || (b_berth && t1 >= 1.0 && t0 >= 1.0 - berth_t)
-    })
+    runs.iter().all(|&(t0, t1)| (a_berth && t1 <= berth_t) || (b_berth && t0 >= 1.0 - berth_t))
 }
 
 #[inline]
@@ -969,6 +1003,41 @@ pub(crate) mod tests {
         assert!(std::path::Path::new(fallback).exists(), "{fallback}");
     }
 
+    fn fjord(name: &str, channel: bool) -> LandClassifier {
+        let outer = vec![[10.0, 50.0], [10.2, 50.0], [10.2, 50.1], [10.0, 50.1], [10.0, 50.0]];
+        let hole = vec![[10.02, 50.045], [10.18, 50.045], [10.18, 50.055], [10.02, 50.055], [10.02, 50.045]];
+        let rings = if channel { vec![outer, hole] } else { vec![outer] };
+        let mut d = std::env::temp_dir();
+        d.push(name);
+        fs::create_dir_all(&d).unwrap();
+        crate::detail::tests::write_shp(&d.join("land.shp"), &[rings.clone()]);
+        crate::detail::DetailLand::build(
+            d.join("land.shp").to_str().unwrap(), &[[10.1, 50.05]], &[], 30.0, 0.0,
+            d.join(DETAIL_FILE).to_str().unwrap(),
+        ).unwrap();
+        let land = serde_json::json!({"features": [{"geometry": {"type": "Polygon", "coordinates": rings}}]});
+        let ways = r#"{"features":[{"properties":{"name":"f","halfWidthKm":0.8},
+            "geometry":{"type":"LineString","coordinates":[[10.03,50.05],[10.17,50.05]]}}]}"#;
+        fixture(name, &land.to_string(), Some(ways))
+    }
+
+    #[test]
+    fn a_corridor_on_mapped_water_leaves_the_coastline_alone() {
+        let c = fjord("corridor_sea", true);
+        assert!(!c.is_land_precise(10.1, 50.05));
+        assert!(c.is_land_precise(10.1, 50.06), "the bank inside the band stays land");
+        assert!(!c.segment_clear([10.05, 50.05], [10.15, 50.06]));
+        assert!(c.segment_clear([10.05, 50.05], [10.15, 50.05]));
+    }
+
+    #[test]
+    fn a_corridor_over_mapped_land_is_still_water() {
+        let c = fjord("corridor_river", false);
+        assert!(!c.is_land_precise(10.1, 50.05));
+        assert!(!c.is_land_precise(10.1, 50.06));
+        assert!(c.segment_clear([10.05, 50.05], [10.15, 50.06]));
+    }
+
     const THIN_ISLAND: &str = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
         [[[10.0,10.0],[10.002,10.0],[10.002,10.5],[10.0,10.5],[10.0,10.0]]]}}]}"#;
 
@@ -1011,6 +1080,10 @@ pub(crate) mod tests {
         let inland = [10.0015, 10.25];
         assert!(!c.drawn_segment_clear(inland, [9.9, 10.25], true, false, 0.05),
             "a quay run longer than the berth allowance fails");
+        let in_basin = [10.006, 10.25];
+        assert!(c.drawn_segment_clear(in_basin, [10.05, 10.25], true, false, 0.6),
+            "a pin in a dock basin may cross the dock wall within the berth");
+        assert!(!c.drawn_segment_clear(in_basin, [10.05, 10.25], true, false, 0.3));
     }
 
     #[test]
