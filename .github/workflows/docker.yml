@@ -11,6 +11,8 @@ on:
     branches: [main]
     paths:
       - 'rust/**'
+      - 'rust/tests/fixtures/ports.json'
+      - 'data/**'
       - 'Dockerfile'
       - 'viewer.html'
 
@@ -44,7 +46,7 @@ jobs:
               - 'rust/src/graph_builder.rs'
               - 'rust/src/land.rs'
               - 'rust/src/canals.rs'
-              - 'data/waterways.geojson'
+              - 'data/waterways*.geojson'
               - 'rust/tests/fixtures/ports.json'
 
       - name: Decide

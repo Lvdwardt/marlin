@@ -13,3 +13,7 @@ rust/target/
 # Node
 node_modules/
 *.raster
+
+# Downloaded inputs for scripts/build-waterways.py and scripts/trace-corridor.py
+data/.cache/
+__pycache__/

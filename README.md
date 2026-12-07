@@ -77,36 +77,58 @@ coastal water. Nothing downstream treats them specially.
  "geometry": {"type": "LineString", "coordinates": [[10.005, 53.539], ...]}}
 ```
 
-Regenerate from the port list and Natural Earth river centerlines:
+Every corridor follows real water. `scripts/trace-corridor.py` draws each one
+through the OSM water polygons (the `water` layer of the OpenFreeMap vector
+tiles: sea from the coastline plus every river, lake and dock), holding
+mid-channel, from the port pin to the corridor's seaward end. Downloads are
+cached in `data/.cache/` (gitignored), and the scripts declare their own
+dependencies, so they run with [uv](https://docs.astral.sh/uv/) and nothing else:
 
 ```bash
-curl -L -o /tmp/ne.zip https://naciscdn.org/naturalearth/10m/physical/ne_10m_rivers_lake_centerlines.zip
-unzip -q /tmp/ne.zip -d /tmp/ne && ogr2ogr -f GeoJSON /tmp/ne_rivers.geojson /tmp/ne/*.shp
-python3 scripts/build-waterways.py
+uv run scripts/trace-corridor.py "Flåm channel"           # redraw one corridor
+uv run scripts/trace-corridor.py --all                    # redraw every curated corridor
+uv run scripts/trace-corridor.py --add "Bordeaux - Garonne and Gironde" Bordeaux -1.25,45.63
+uv run scripts/build-waterways.py                         # splice curated corridors into waterways.geojson
 ```
 
-Fjords and straits are a different case: they *are* in the land polygons, just
-narrower than the raster, so there is no river centerline to follow. Search for
-them against the exact geometry instead:
+Where the shortest water path picks the wrong channel, give the feature a
+`via` list of `[lon, lat]` points (Quebec City takes the south channel past
+Île d'Orléans this way) and trace it again.
+
+Fjords and straits the raster cannot see can also be found against the exact
+land geometry, which writes `data/waterways-channels.geojson`:
 
 ```bash
 cd rust && cargo run --release -- find-channels
 ```
 
-That walks outward from every port the router cannot reach until it meets water
-the router can route from, and writes `data/waterways-channels.geojson`.
-`build-waterways.py` merges the three sources, in precedence order:
+`build-waterways.py` merges three sources, in precedence order:
 
 | File | Source | Wins over |
 |---|---|---|
-| `waterways-manual.geojson` | hand-drawn | everything |
-| `waterways-channels.geojson` | `find-channels` | generated |
+| `waterways-manual.geojson` | curated, traced | everything |
+| `waterways-channels.geojson` | `find-channels`, traced | generated |
 | `waterways.geojson` | generated output | — |
 
-Edit the manual file for anything the tools get wrong; it is plain GeoJSON, so
-geojson.io works. Never edit `waterways.geojson`, it is overwritten. Changing
-any of them invalidates the cached raster automatically and requires a graph
-regeneration.
+By default it only re-splices the first two into `waterways.geojson` and keeps
+the generated corridors, so a curated edit needs no downloads. After the port
+fixture changes, regenerate the port corridors too:
+
+```bash
+cd rust && cargo build --release && cd ..
+uv run scripts/build-waterways.py --regenerate
+```
+
+That builds a corridor-free land raster with the router (`marlin generate 1`)
+and fetches the Natural Earth river centerlines, both once, into `data/.cache/`.
+
+Every run then checks each corridor against the OSM water and fails if its
+centreline crosses more than 0.3 km of land (the first 0.6 km from the pin is
+ignored, berths sit on the quay). A lock or dam the water polygons stop at can
+raise its own limit with a `landOkKm` property. The same check runs in CI as
+`scripts/test_waterways.py`. Never edit `waterways.geojson` by hand; it is
+overwritten. Changing it invalidates the cached raster automatically, and a
+push to main that touches `data/` regenerates the graph.
 
 ## Testing
 
@@ -114,6 +136,13 @@ Unit tests run with no data:
 
 ```bash
 cd rust && cargo test
+```
+
+The corridor check fetches OSM water tiles on first run:
+
+```bash
+uv run --with pytest --with shapely --with numpy --with scipy --with scikit-image \
+  --with pillow --with mapbox-vector-tile pytest scripts
 ```
 
 The port audit needs the full graph and land data, so it is behind `--ignored`:
