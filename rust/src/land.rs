@@ -306,8 +306,8 @@ impl LandClassifier {
         let detail = if detail_path.exists() {
             let d = crate::detail::DetailLand::load(&detail_path.to_string_lossy())?;
             println!(
-                "  Full-detail land: {} cells, {} segments",
-                d.cell_count(), d.segment_count()
+                "  Full-detail land: {} cells, {} segments, {} islets",
+                d.cell_count(), d.segment_count(), d.islet_count()
             );
             Some(d)
         } else {
@@ -617,10 +617,12 @@ impl LandClassifier {
         if let Some(land) = self.detail.as_ref().and_then(|d| d.contains(lon, lat)) {
             return land;
         }
-        self.in_simplified(lon, lat)
+        self.in_simplified(lon, lat) || self.detail.as_ref().is_some_and(|d| d.in_islet(lon, lat))
     }
 
-    fn in_simplified(&self, lon: f64, lat: f64) -> bool {
+    /// The exact land test against the simplified polygons alone, ignoring
+    /// full-detail land and corridors.
+    pub fn in_simplified(&self, lon: f64, lat: f64) -> bool {
         let envelope = AABB::from_corners([lon, lat], [lon, lat]);
         let mut inside = false;
         let mut tested_any = false;
@@ -704,6 +706,18 @@ impl LandClassifier {
         self.polygon_runs(a, b).iter().map(|(t0, t1)| (t1 - t0) * total).sum()
     }
 
+    fn islet_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
+        let Some(detail) = &self.detail else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (pa, pb, t0, t1) in planar_pieces(a, b) {
+            let map = |(u0, u1): (f64, f64)| (t0 + u0 * (t1 - t0), t0 + u1 * (t1 - t0));
+            out.extend(detail.islet_runs(pa, pb).into_iter().map(map));
+        }
+        crate::detail::merge(out)
+    }
+
     fn touches_detail(&self, a: [f64; 2], b: [f64; 2]) -> bool {
         self.detail.as_ref().is_some_and(|d| {
             planar_pieces(a, b).into_iter().any(|(pa, pb, _, _)| d.touches(pa, pb))
@@ -718,7 +732,7 @@ impl LandClassifier {
             && !self.overlaps_land(min_lon, min_lat, max_lon, max_lat)
             && !self.touches_detail(a, b)
         {
-            return Vec::new();
+            return self.islet_runs(a, b);
         }
         let mut runs = self.polygon_runs(a, b);
         if near_corridor && !runs.is_empty() {
@@ -728,7 +742,7 @@ impl LandClassifier {
     }
 
     fn polygon_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
-        let simplified = self.simplified_runs(a, b);
+        let mut simplified = self.simplified_runs(a, b);
         let Some(detail) = &self.detail else {
             return simplified;
         };
@@ -740,6 +754,8 @@ impl LandClassifier {
             covered.extend(c.into_iter().map(map));
             land.extend(l.into_iter().map(map));
         }
+        simplified.extend(self.islet_runs(a, b));
+        let simplified = crate::detail::merge(simplified);
         if covered.is_empty() {
             return simplified;
         }
@@ -1018,7 +1034,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&d).unwrap();
         crate::detail::tests::write_shp(&d.join("land.shp"), &[rings.clone()]);
         crate::detail::DetailLand::build(
-            d.join("land.shp").to_str().unwrap(), &[[10.1, 50.05]], &[], 30.0, 0.0,
+            d.join("land.shp").to_str().unwrap(), &[([10.1, 50.05], 30.0)], &[], &[],
             d.join(DETAIL_FILE).to_str().unwrap(),
         ).unwrap();
         let land = serde_json::json!({"features": [{"geometry": {"type": "Polygon", "coordinates": rings}}]});

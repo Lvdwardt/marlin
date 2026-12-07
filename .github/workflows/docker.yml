@@ -47,7 +47,9 @@ jobs:
               - 'rust/src/land.rs'
               - 'rust/src/detail.rs'
               - 'rust/src/canals.rs'
+              - 'rust/src/lanes.rs'
               - 'data/waterways*.geojson'
+              - 'data/ais-lanes.geojson.gz'
               - 'rust/tests/fixtures/ports.json'
 
       - name: Decide

@@ -204,7 +204,6 @@ impl Graph {
     #[inline]
     pub fn lat(&self, id: usize) -> f64 { self.nodes[id * 3 + 1] }
     #[inline]
-    #[allow(dead_code)]
     pub fn depth(&self, id: usize) -> f64 { self.nodes[id * 3 + 2] }
 
     /// Find nearest connected node using R-tree (O(log n)).
