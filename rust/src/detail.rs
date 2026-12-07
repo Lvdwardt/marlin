@@ -10,9 +10,14 @@
 //! convex hull of every islet the simplified set drops, as extra land.
 
 use rayon::prelude::*;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufReader, BufWriter, Read, Write};
+
+thread_local! {
+    static DETAIL_XS: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Grid cell size in degrees, about 3.5km.
 pub const CELL_DEG: f64 = 1.0 / 32.0;
@@ -447,75 +452,77 @@ impl DetailLand {
     }
 
     pub(crate) fn has_islet_land(&self, a: [f64; 2], b: [f64; 2]) -> bool {
-        let mut hit = false;
-        let mut xs: Vec<f64> = Vec::new();
-        let ax_lo = to_i32_lo(a[0]);
-        let ax_hi = to_i32_hi(a[0]);
-        let ay_lo = to_i32_lo(a[1]);
-        let ay_hi = to_i32_hi(a[1]);
-        crate::land::walk_grid(a, b, 1.0, COARSE_COLS as i64, COARSE_ROWS as i64, |cc, cr, c0, c1| {
-            if self.islet_coarse[cr * COARSE_COLS + cc] < 0 {
-                return true;
-            }
-            let ca = lerp(a, b, c0);
-            let cb = lerp(a, b, c1);
-            let c_span = c1 - c0;
-            crate::land::walk_grid(ca, cb, ISLET_STEP, ISLET_COLS as i64, ISLET_ROWS as i64, |fc, fr, f0, f1| {
-                let bucket = self.islet_bucket(fc, fr);
-                if bucket < 0 {
+        DETAIL_XS.with(|cell| {
+            let mut xs = cell.borrow_mut();
+            let mut hit = false;
+            let ax_lo = to_i32_lo(a[0]);
+            let ax_hi = to_i32_hi(a[0]);
+            let ay_lo = to_i32_lo(a[1]);
+            let ay_hi = to_i32_hi(a[1]);
+            crate::land::walk_grid(a, b, 1.0, COARSE_COLS as i64, COARSE_ROWS as i64, |cc, cr, c0, c1| {
+                if self.islet_coarse[cr * COARSE_COLS + cc] < 0 {
                     return true;
                 }
-                let t0 = c0 + f0 * c_span;
-                let t1 = c0 + f1 * c_span;
-                let p0 = lerp(a, b, t0);
-                let p1 = lerp(a, b, t1);
-                let s_lo_x = to_i32_lo(p0[0].min(p1[0]));
-                let s_hi_x = to_i32_hi(p0[0].max(p1[0]));
-                let s_lo_y = to_i32_lo(p0[1].min(p1[1]));
-                let s_hi_y = to_i32_hi(p0[1].max(p1[1]));
-                let bi = bucket as usize;
-                for &id in &self.islet_ids[self.islet_bucket_starts[bi] as usize..self.islet_bucket_starts[bi + 1] as usize] {
-                    let bb = &self.islet_bbox[id as usize];
-                    if bb[2] < s_lo_x || bb[0] > s_hi_x || bb[3] < s_lo_y || bb[1] > s_hi_y {
-                        continue;
+                let ca = lerp(a, b, c0);
+                let cb = lerp(a, b, c1);
+                let c_span = c1 - c0;
+                crate::land::walk_grid(ca, cb, ISLET_STEP, ISLET_COLS as i64, ISLET_ROWS as i64, |fc, fr, f0, f1| {
+                    let bucket = self.islet_bucket(fc, fr);
+                    if bucket < 0 {
+                        return true;
                     }
-                    let ring = &self.islet_pts[self.islet_starts[id as usize] as usize..self.islet_starts[id as usize + 1] as usize];
-                    xs.clear();
-                    for w in ring.windows(2) {
-                        if let Some(t) = crate::land::crossing(a, b, unpack_pt(w[0]), unpack_pt(w[1])) {
-                            xs.push(t);
+                    let t0 = c0 + f0 * c_span;
+                    let t1 = c0 + f1 * c_span;
+                    let p0 = lerp(a, b, t0);
+                    let p1 = lerp(a, b, t1);
+                    let s_lo_x = to_i32_lo(p0[0].min(p1[0]));
+                    let s_hi_x = to_i32_hi(p0[0].max(p1[0]));
+                    let s_lo_y = to_i32_lo(p0[1].min(p1[1]));
+                    let s_hi_y = to_i32_hi(p0[1].max(p1[1]));
+                    let bi = bucket as usize;
+                    for &id in &self.islet_ids[self.islet_bucket_starts[bi] as usize..self.islet_bucket_starts[bi + 1] as usize] {
+                        let bb = &self.islet_bbox[id as usize];
+                        if bb[2] < s_lo_x || bb[0] > s_hi_x || bb[3] < s_lo_y || bb[1] > s_hi_y {
+                            continue;
                         }
-                    }
-                    let a_in = !(bb[2] < ax_lo || bb[0] > ax_hi || bb[3] < ay_lo || bb[1] > ay_hi)
-                        && in_ring_i32(ring, a);
-                    if xs.is_empty() {
-                        if a_in {
+                        let ring = &self.islet_pts[self.islet_starts[id as usize] as usize..self.islet_starts[id as usize + 1] as usize];
+                        xs.clear();
+                        for w in ring.windows(2) {
+                            if let Some(t) = crate::land::crossing(a, b, unpack_pt(w[0]), unpack_pt(w[1])) {
+                                xs.push(t);
+                            }
+                        }
+                        let a_in = !(bb[2] < ax_lo || bb[0] > ax_hi || bb[3] < ay_lo || bb[1] > ay_hi)
+                            && in_ring_i32(ring, a);
+                        if xs.is_empty() {
+                            if a_in {
+                                hit = true;
+                                return false;
+                            }
+                            continue;
+                        }
+                        xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+                        let mut on_land = a_in;
+                        let mut start = 0.0;
+                        for &t in xs.iter() {
+                            if on_land && t > start {
+                                hit = true;
+                                return false;
+                            }
+                            on_land = !on_land;
+                            start = t;
+                        }
+                        if on_land && 1.0 > start {
                             hit = true;
                             return false;
                         }
-                        continue;
                     }
-                    xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-                    let mut on_land = a_in;
-                    let mut start = 0.0;
-                    for &t in &xs {
-                        if on_land && t > start {
-                            hit = true;
-                            return false;
-                        }
-                        on_land = !on_land;
-                        start = t;
-                    }
-                    if on_land && 1.0 > start {
-                        hit = true;
-                        return false;
-                    }
-                }
-                true
+                    true
+                });
+                !hit
             });
-            !hit
-        });
-        hit
+            hit
+        })
     }
 
     /// The stretches of planar `a`→`b` inside an islet hull, merged.
@@ -658,113 +665,115 @@ impl DetailLand {
         stop_on_land: bool,
     ) -> bool {
         let (t_base, t_span) = t_range;
-        let mut hit_land = false;
-        let mut xs: Vec<f64> = Vec::new();
-        crate::land::walk_grid(a, b, 1.0, COARSE_COLS as i64, COARSE_ROWS as i64, |cc, cr, c0, c1| {
-            if self.coarse_tile[cr * COARSE_COLS + cc] < 0 {
-                return true;
-            }
-            let ca = lerp(a, b, c0);
-            let cb = lerp(a, b, c1);
-            let c_span = c1 - c0;
-            crate::land::walk_grid(ca, cb, CELL_DEG, COLS, ROWS, |fc, fr, f0, f1| {
-                let code = self.cell_code(fc, fr);
-                if code == DETAIL_NONE {
+        DETAIL_XS.with(|cell| {
+            let mut xs = cell.borrow_mut();
+            let mut hit_land = false;
+            crate::land::walk_grid(a, b, 1.0, COARSE_COLS as i64, COARSE_ROWS as i64, |cc, cr, c0, c1| {
+                if self.coarse_tile[cr * COARSE_COLS + cc] < 0 {
                     return true;
                 }
-                let t0 = c0 + f0 * c_span;
-                let t1 = c0 + f1 * c_span;
-                let gt0 = t_base + t0 * t_span;
-                let gt1 = t_base + t1 * t_span;
-                if code == DETAIL_WATER {
-                    push_run(covered, gt0, gt1);
-                    return true;
-                }
-                if code == DETAIL_LAND {
-                    if stop_on_land && gt1 > gt0 {
-                        hit_land = true;
-                        return false;
+                let ca = lerp(a, b, c0);
+                let cb = lerp(a, b, c1);
+                let c_span = c1 - c0;
+                crate::land::walk_grid(ca, cb, CELL_DEG, COLS, ROWS, |fc, fr, f0, f1| {
+                    let code = self.cell_code(fc, fr);
+                    if code == DETAIL_NONE {
+                        return true;
                     }
-                    push_run(covered, gt0, gt1);
-                    push_run(land, gt0, gt1);
-                    return true;
-                }
-                push_run(covered, gt0, gt1);
-                let bi = code as usize;
-                let tm = (t0 + t1) * 0.5;
-                let m = lerp(a, b, tm);
-                let p0 = lerp(a, b, t0);
-                let p1 = lerp(a, b, t1);
-                let c = center_of_rc(fc, fr);
-                let s_lo_x = to_i32_lo(p0[0].min(p1[0]));
-                let s_hi_x = to_i32_hi(p0[0].max(p1[0]));
-                let s_lo_y = to_i32_lo(p0[1].min(p1[1]));
-                let s_hi_y = to_i32_hi(p0[1].max(p1[1]));
-                let m_lo_x = to_i32_lo(c[0].min(m[0]));
-                let m_hi_x = to_i32_hi(c[0].max(m[0]));
-                let m_lo_y = to_i32_lo(c[1].min(m[1]));
-                let m_hi_y = to_i32_hi(c[1].max(m[1]));
-                xs.clear();
-                let mut flips = 0u32;
-                for &r in &self.refs[self.starts[bi] as usize..self.starts[bi + 1] as usize] {
-                    let s = &self.segs[r as usize];
-                    let (sx0, sx1) = if s[0] < s[2] { (s[0], s[2]) } else { (s[2], s[0]) };
-                    let (sy0, sy1) = if s[1] < s[3] { (s[1], s[3]) } else { (s[3], s[1]) };
-                    let hit_s = sx1 >= s_lo_x && sx0 <= s_hi_x && sy1 >= s_lo_y && sy0 <= s_hi_y;
-                    let hit_m = sx1 >= m_lo_x && sx0 <= m_hi_x && sy1 >= m_lo_y && sy0 <= m_hi_y;
-                    if !hit_s && !hit_m {
-                        continue;
+                    let t0 = c0 + f0 * c_span;
+                    let t1 = c0 + f1 * c_span;
+                    let gt0 = t_base + t0 * t_span;
+                    let gt1 = t_base + t1 * t_span;
+                    if code == DETAIL_WATER {
+                        push_run(covered, gt0, gt1);
+                        return true;
                     }
-                    let (r0, r1) = unpack(s);
-                    if hit_s
-                        && let Some(t) = crate::land::crossing(a, b, r0, r1)
-                        && t >= t0
-                        && t < t1
-                    {
-                        xs.push(t);
-                    }
-                    if hit_m && crate::land::crossing(c, m, r0, r1).is_some() {
-                        flips += 1;
-                    }
-                }
-                let mid_land = self.center_land[bi] ^ (flips & 1 == 1);
-                if xs.is_empty() {
-                    if mid_land {
+                    if code == DETAIL_LAND {
                         if stop_on_land && gt1 > gt0 {
                             hit_land = true;
                             return false;
                         }
+                        push_run(covered, gt0, gt1);
                         push_run(land, gt0, gt1);
+                        return true;
                     }
-                    return true;
-                }
-                xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-                let before_mid = xs.iter().filter(|&&x| x < tm).count();
-                let mut on_land = mid_land ^ (before_mid & 1 == 1);
-                let mut start = t0;
-                for &x in &xs {
-                    if on_land && x > start {
+                    push_run(covered, gt0, gt1);
+                    let bi = code as usize;
+                    let tm = (t0 + t1) * 0.5;
+                    let m = lerp(a, b, tm);
+                    let p0 = lerp(a, b, t0);
+                    let p1 = lerp(a, b, t1);
+                    let c = center_of_rc(fc, fr);
+                    let s_lo_x = to_i32_lo(p0[0].min(p1[0]));
+                    let s_hi_x = to_i32_hi(p0[0].max(p1[0]));
+                    let s_lo_y = to_i32_lo(p0[1].min(p1[1]));
+                    let s_hi_y = to_i32_hi(p0[1].max(p1[1]));
+                    let m_lo_x = to_i32_lo(c[0].min(m[0]));
+                    let m_hi_x = to_i32_hi(c[0].max(m[0]));
+                    let m_lo_y = to_i32_lo(c[1].min(m[1]));
+                    let m_hi_y = to_i32_hi(c[1].max(m[1]));
+                    xs.clear();
+                    let mut flips = 0u32;
+                    for &r in &self.refs[self.starts[bi] as usize..self.starts[bi + 1] as usize] {
+                        let s = &self.segs[r as usize];
+                        let (sx0, sx1) = if s[0] < s[2] { (s[0], s[2]) } else { (s[2], s[0]) };
+                        let (sy0, sy1) = if s[1] < s[3] { (s[1], s[3]) } else { (s[3], s[1]) };
+                        let hit_s = sx1 >= s_lo_x && sx0 <= s_hi_x && sy1 >= s_lo_y && sy0 <= s_hi_y;
+                        let hit_m = sx1 >= m_lo_x && sx0 <= m_hi_x && sy1 >= m_lo_y && sy0 <= m_hi_y;
+                        if !hit_s && !hit_m {
+                            continue;
+                        }
+                        let (r0, r1) = unpack(s);
+                        if hit_s
+                            && let Some(t) = crate::land::crossing(a, b, r0, r1)
+                            && t >= t0
+                            && t < t1
+                        {
+                            xs.push(t);
+                        }
+                        if hit_m && crate::land::crossing(c, m, r0, r1).is_some() {
+                            flips += 1;
+                        }
+                    }
+                    let mid_land = self.center_land[bi] ^ (flips & 1 == 1);
+                    if xs.is_empty() {
+                        if mid_land {
+                            if stop_on_land && gt1 > gt0 {
+                                hit_land = true;
+                                return false;
+                            }
+                            push_run(land, gt0, gt1);
+                        }
+                        return true;
+                    }
+                    xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+                    let before_mid = xs.iter().filter(|&&x| x < tm).count();
+                    let mut on_land = mid_land ^ (before_mid & 1 == 1);
+                    let mut start = t0;
+                    for &x in xs.iter() {
+                        if on_land && x > start {
+                            if stop_on_land {
+                                hit_land = true;
+                                return false;
+                            }
+                            push_run(land, t_base + start * t_span, t_base + x * t_span);
+                        }
+                        on_land = !on_land;
+                        start = x;
+                    }
+                    if on_land && t1 > start {
                         if stop_on_land {
                             hit_land = true;
                             return false;
                         }
-                        push_run(land, t_base + start * t_span, t_base + x * t_span);
+                        push_run(land, t_base + start * t_span, t_base + t1 * t_span);
                     }
-                    on_land = !on_land;
-                    start = x;
-                }
-                if on_land && t1 > start {
-                    if stop_on_land {
-                        hit_land = true;
-                        return false;
-                    }
-                    push_run(land, t_base + start * t_span, t_base + t1 * t_span);
-                }
-                true
+                    true
+                });
+                !hit_land
             });
-            !hit_land
-        });
-        hit_land
+            hit_land
+        })
     }
 
     /// The parts of `a`→`b` inside the detail zone, and the land runs within

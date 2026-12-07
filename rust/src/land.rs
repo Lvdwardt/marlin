@@ -1,10 +1,18 @@
 use rayon::prelude::*;
 use rstar::{RTree, RTreeObject, AABB};
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+type RunScratch = (Vec<(f64, f64)>, Vec<(f64, f64)>);
+
+thread_local! {
+    static SIMP_XS: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    static POLY_COV: RefCell<RunScratch> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
 
 // Pre-rasterized land grid.
 // 0.02° per cell ≈ 2.2km — fine enough for islands, straits, canals.
@@ -652,103 +660,105 @@ impl SimplifiedGrid {
     }
 
     fn has_planar_land(&self, a: [f64; 2], b: [f64; 2]) -> bool {
-        let mut hit = false;
-        let mut xs: Vec<f64> = Vec::new();
-        walk_grid(a, b, 1.0, SIMP_COARSE_COLS as i64, SIMP_COARSE_ROWS as i64, |cc, cr, c0, c1| {
-            let cv = self.coarse[cr * SIMP_COARSE_COLS + cc];
-            if cv == CELL_WATER {
-                return true;
-            }
-            if cv == CELL_LAND {
-                if c1 > c0 {
-                    hit = true;
-                    return false;
-                }
-                return true;
-            }
-            let ca = lerp(a, b, c0);
-            let cb = lerp(a, b, c1);
-            let c_span = c1 - c0;
-            walk_grid(ca, cb, SIMP_STEP, SIMP_COLS as i64, SIMP_ROWS as i64, |fc, fr, f0, f1| {
-                let code = self.cell_code(fc, fr);
-                if code == CELL_WATER {
+        SIMP_XS.with(|cell| {
+            let mut xs = cell.borrow_mut();
+            let mut hit = false;
+            walk_grid(a, b, 1.0, SIMP_COARSE_COLS as i64, SIMP_COARSE_ROWS as i64, |cc, cr, c0, c1| {
+                let cv = self.coarse[cr * SIMP_COARSE_COLS + cc];
+                if cv == CELL_WATER {
                     return true;
                 }
-                let t0 = c0 + f0 * c_span;
-                let t1 = c0 + f1 * c_span;
-                if code == CELL_LAND {
-                    if t1 > t0 {
+                if cv == CELL_LAND {
+                    if c1 > c0 {
                         hit = true;
                         return false;
                     }
                     return true;
                 }
-                let bi = code as usize;
-                let tm = (t0 + t1) * 0.5;
-                let m = lerp(a, b, tm);
-                let p0 = lerp(a, b, t0);
-                let p1 = lerp(a, b, t1);
-                let c = [
-                    -180.0 + (fc as f64 + 0.5) * SIMP_STEP,
-                    -90.0 + (fr as f64 + 0.5) * SIMP_STEP,
-                ];
-                let (s_min_x, s_max_x) = (p0[0].min(p1[0]), p0[0].max(p1[0]));
-                let (s_min_y, s_max_y) = (p0[1].min(p1[1]), p0[1].max(p1[1]));
-                let (m_min_x, m_max_x) = (c[0].min(m[0]), c[0].max(m[0]));
-                let (m_min_y, m_max_y) = (c[1].min(m[1]), c[1].max(m[1]));
-                xs.clear();
-                let mut flips = 0u32;
-                for s in &self.segs[self.starts[bi] as usize..self.starts[bi + 1] as usize] {
-                    let (lo_x, hi_x) = if s[0] < s[2] { (s[0], s[2]) } else { (s[2], s[0]) };
-                    let (lo_y, hi_y) = if s[1] < s[3] { (s[1], s[3]) } else { (s[3], s[1]) };
-                    if hi_x >= s_min_x
-                        && lo_x <= s_max_x
-                        && hi_y >= s_min_y
-                        && lo_y <= s_max_y
-                        && let Some(t) = crossing(a, b, [s[0], s[1]], [s[2], s[3]])
-                        && t >= t0
-                        && t < t1
-                    {
-                        xs.push(t);
+                let ca = lerp(a, b, c0);
+                let cb = lerp(a, b, c1);
+                let c_span = c1 - c0;
+                walk_grid(ca, cb, SIMP_STEP, SIMP_COLS as i64, SIMP_ROWS as i64, |fc, fr, f0, f1| {
+                    let code = self.cell_code(fc, fr);
+                    if code == CELL_WATER {
+                        return true;
                     }
-                    if hi_x >= m_min_x
-                        && lo_x <= m_max_x
-                        && hi_y >= m_min_y
-                        && lo_y <= m_max_y
-                        && crossing(c, m, [s[0], s[1]], [s[2], s[3]]).is_some()
-                    {
-                        flips += 1;
+                    let t0 = c0 + f0 * c_span;
+                    let t1 = c0 + f1 * c_span;
+                    if code == CELL_LAND {
+                        if t1 > t0 {
+                            hit = true;
+                            return false;
+                        }
+                        return true;
                     }
-                }
-                let mid_land = self.center_land[bi] ^ (flips & 1 == 1);
-                if xs.is_empty() {
-                    if mid_land && t1 > t0 {
+                    let bi = code as usize;
+                    let tm = (t0 + t1) * 0.5;
+                    let m = lerp(a, b, tm);
+                    let p0 = lerp(a, b, t0);
+                    let p1 = lerp(a, b, t1);
+                    let c = [
+                        -180.0 + (fc as f64 + 0.5) * SIMP_STEP,
+                        -90.0 + (fr as f64 + 0.5) * SIMP_STEP,
+                    ];
+                    let (s_min_x, s_max_x) = (p0[0].min(p1[0]), p0[0].max(p1[0]));
+                    let (s_min_y, s_max_y) = (p0[1].min(p1[1]), p0[1].max(p1[1]));
+                    let (m_min_x, m_max_x) = (c[0].min(m[0]), c[0].max(m[0]));
+                    let (m_min_y, m_max_y) = (c[1].min(m[1]), c[1].max(m[1]));
+                    xs.clear();
+                    let mut flips = 0u32;
+                    for s in &self.segs[self.starts[bi] as usize..self.starts[bi + 1] as usize] {
+                        let (lo_x, hi_x) = if s[0] < s[2] { (s[0], s[2]) } else { (s[2], s[0]) };
+                        let (lo_y, hi_y) = if s[1] < s[3] { (s[1], s[3]) } else { (s[3], s[1]) };
+                        if hi_x >= s_min_x
+                            && lo_x <= s_max_x
+                            && hi_y >= s_min_y
+                            && lo_y <= s_max_y
+                            && let Some(t) = crossing(a, b, [s[0], s[1]], [s[2], s[3]])
+                            && t >= t0
+                            && t < t1
+                        {
+                            xs.push(t);
+                        }
+                        if hi_x >= m_min_x
+                            && lo_x <= m_max_x
+                            && hi_y >= m_min_y
+                            && lo_y <= m_max_y
+                            && crossing(c, m, [s[0], s[1]], [s[2], s[3]]).is_some()
+                        {
+                            flips += 1;
+                        }
+                    }
+                    let mid_land = self.center_land[bi] ^ (flips & 1 == 1);
+                    if xs.is_empty() {
+                        if mid_land && t1 > t0 {
+                            hit = true;
+                            return false;
+                        }
+                        return true;
+                    }
+                    xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+                    let before_mid = xs.iter().filter(|&&x| x < tm).count();
+                    let mut on_land = mid_land ^ (before_mid & 1 == 1);
+                    let mut start = t0;
+                    for &x in xs.iter() {
+                        if on_land && x > start {
+                            hit = true;
+                            return false;
+                        }
+                        on_land = !on_land;
+                        start = x;
+                    }
+                    if on_land && t1 > start {
                         hit = true;
                         return false;
                     }
-                    return true;
-                }
-                xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-                let before_mid = xs.iter().filter(|&&x| x < tm).count();
-                let mut on_land = mid_land ^ (before_mid & 1 == 1);
-                let mut start = t0;
-                for &x in &xs {
-                    if on_land && x > start {
-                        hit = true;
-                        return false;
-                    }
-                    on_land = !on_land;
-                    start = x;
-                }
-                if on_land && t1 > start {
-                    hit = true;
-                    return false;
-                }
-                true
+                    true
+                });
+                !hit
             });
-            !hit
-        });
-        hit
+            hit
+        })
     }
 }
 
@@ -1338,38 +1348,42 @@ impl LandClassifier {
         if !touches_detail {
             return self.has_simplified_land(a, b) || self.has_islet_land(a, b);
         }
-        let mut covered = Vec::new();
-        let mut land = Vec::new();
-        for (pa, pb, t0, t1) in pieces.iter() {
-            if detail.runs_into(pa, pb, (t0, t1 - t0), &mut covered, &mut land, true) {
-                return true;
+        POLY_COV.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let (covered, land) = &mut *guard;
+            covered.clear();
+            land.clear();
+            for (pa, pb, t0, t1) in pieces.iter() {
+                if detail.runs_into(pa, pb, (t0, t1 - t0), covered, land, true) {
+                    return true;
+                }
             }
-        }
-        if covered.is_empty() {
-            return self.has_simplified_land(a, b) || self.has_islet_land(a, b);
-        }
-        if covered.len() == 1 && covered[0].0 <= 1e-12 && covered[0].1 >= 1.0 - 1e-12 {
-            return false;
-        }
-        let mut cursor = 0.0;
-        for &(c0, c1) in &covered {
-            if c0 > cursor + 1e-12 {
+            if covered.is_empty() {
+                return self.has_simplified_land(a, b) || self.has_islet_land(a, b);
+            }
+            if covered.len() == 1 && covered[0].0 <= 1e-12 && covered[0].1 >= 1.0 - 1e-12 {
+                return false;
+            }
+            let mut cursor = 0.0;
+            for &(c0, c1) in covered.iter() {
+                if c0 > cursor + 1e-12 {
+                    let ga = lerp(a, b, cursor);
+                    let gb = lerp(a, b, c0);
+                    if self.has_simplified_land(ga, gb) || self.has_islet_land(ga, gb) {
+                        return true;
+                    }
+                }
+                cursor = cursor.max(c1);
+            }
+            if cursor < 1.0 - 1e-12 {
                 let ga = lerp(a, b, cursor);
-                let gb = lerp(a, b, c0);
+                let gb = b;
                 if self.has_simplified_land(ga, gb) || self.has_islet_land(ga, gb) {
                     return true;
                 }
             }
-            cursor = cursor.max(c1);
-        }
-        if cursor < 1.0 - 1e-12 {
-            let ga = lerp(a, b, cursor);
-            let gb = b;
-            if self.has_simplified_land(ga, gb) || self.has_islet_land(ga, gb) {
-                return true;
-            }
-        }
-        false
+            false
+        })
     }
 
     fn runs(&self, a: [f64; 2], b: [f64; 2], width: Width) -> Vec<(f64, f64)> {
@@ -1427,6 +1441,25 @@ impl LandClassifier {
     /// True when the straight segment `a`→`b` touches no land at all.
     pub fn segment_clear(&self, a: [f64; 2], b: [f64; 2]) -> bool {
         self.drawn_segment_clear(a, b, false, false, 0.0)
+    }
+
+    /// If `port`→`node` is clear except for an origin berth up to `berth_km`,
+    /// returns the land length in km; otherwise `None`.
+    pub fn connector_land_km(&self, port: [f64; 2], node: [f64; 2], berth_km: f64) -> Option<f64> {
+        if port == node || self.is_open_water_segment(port, node) {
+            return Some(0.0);
+        }
+        let runs = self.runs(port, node, Width::Drawn);
+        if runs.is_empty() {
+            return Some(0.0);
+        }
+        let total = crate::router::haversine_km(port[0], port[1], node[0], node[1]);
+        let berth_t = if total > 0.0 { berth_km / total } else { 1.0 };
+        if runs.iter().all(|&(t0, t1)| t0 <= 0.0 && t1 <= berth_t) {
+            Some(runs.iter().map(|(t0, t1)| (t1 - t0) * total).sum())
+        } else {
+            None
+        }
     }
 
     /// True when the segment `a`→`b`, a line that will be drawn as it is, is
