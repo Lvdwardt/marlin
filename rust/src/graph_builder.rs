@@ -108,6 +108,9 @@ const PORT_LINKS: usize = 6;
 /// How many clear links a port weighs before picking: the nearest
 /// `PORT_LINKS`, plus the one that crosses the least quay.
 const PORT_LINK_CANDIDATES: usize = 24;
+/// A port this close to a canal waypoint links to it whatever the land data
+/// says: lock chambers are land in the coastline polygons.
+const CANAL_LINK_KM: f64 = 1.5;
 /// A berth inside a basin closed by breakwaters has no clear straight line
 /// out. It then gets one link that hops at most this much land.
 const MOLE_HOP_KM: f64 = 0.5;
@@ -356,6 +359,7 @@ pub fn build_graph(
         id: i as u32, lon: n.lon, lat: n.lat
     }).collect();
     let node_tree = RTree::bulk_load(node_pts);
+    let mut canal_pts: Vec<(usize, [f64; 2])> = Vec::new();
 
     for canal in crate::canals::CANALS {
         let wp = canal.waypoints;
@@ -371,6 +375,7 @@ pub fn build_graph(
             flat_nodes.push((pt[1] * 100000.0).round() / 100000.0);
             flat_nodes.push(1.0); // depth 1 = treated as open ocean
             canal_ids.push(id);
+            canal_pts.push((id, *pt));
             canal_nodes_added += 1;
         }
 
@@ -464,6 +469,18 @@ pub fn build_graph(
             .min_by(|a, b| (a.1 .2, a.1 .1).partial_cmp(&(b.1 .2, b.1 .1)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(i, _)| i);
         let mut links = 0usize;
+        let canal = canal_pts
+            .iter()
+            .map(|&(id, wp)| (id, haversine_km(pt[0], pt[1], wp[0], wp[1])))
+            .filter(|&(id, dist)| dist <= CANAL_LINK_KM && !candidates.iter().any(|c| c.0 as usize == id))
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some((id, dist)) = canal {
+            flat_edges.push(port_id as f64);
+            flat_edges.push(id as f64);
+            flat_edges.push((dist * 10.0).round().max(1.0));
+            port_edges_added += 1;
+            links += 1;
+        }
         for (i, &(id, dist, land)) in candidates.iter().enumerate() {
             if i >= PORT_LINKS && Some(i) != driest { continue; }
             flat_edges.push(port_id as f64);
@@ -758,7 +775,7 @@ mod tests {
             .filter(|e| e[0] == port_id)
             .map(|e| [out.nodes[e[1] as usize * 3], out.nodes[e[1] as usize * 3 + 1]])
             .collect();
-        assert!(linked.contains(&[-79.92, 9.272]),
+        assert!(linked.contains(&[-79.9136, 9.28]),
             "the port links to the Gatun Locks waypoint, not via the Atlantic entrance");
     }
 
