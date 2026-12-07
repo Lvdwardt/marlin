@@ -58,6 +58,25 @@ jobs:
           gunzip data/osm_land_simplified.geojson.json.gz
           echo "Land data: $(du -sh data/osm_land_simplified.geojson.json | cut -f1)"
 
+      - name: Build full-detail land near ports and corridors
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The full-detail polygons are cached on the release by "Refresh Land
+          # Data"; fall back to OSM only if that has never run.
+          gh release download "graph-depth-${{ inputs.depth || '16' }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "land-polygons-split-4326.zip" \
+            --dir /tmp \
+          || curl -L \
+            --retry 6 --retry-delay 20 --retry-all-errors --retry-connrefused \
+            --connect-timeout 60 --max-time 2400 \
+            "https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip" \
+            -o /tmp/land-polygons-split-4326.zip
+          unzip -q /tmp/land-polygons-split-4326.zip -d /tmp
+          ./rust/target/release/marlin build-detail /tmp/land-polygons-split-4326/land_polygons.shp data
+          rm -rf /tmp/land-polygons-split-4326 /tmp/land-polygons-split-4326.zip
+
       - name: Generate routing graph
         run: |
           mkdir -p data/graph
@@ -69,6 +88,7 @@ jobs:
           cd data/graph
           gzip -k sea-graph.json
           echo "Compressed: $(du -sh sea-graph.json.gz | cut -f1)"
+          gzip -k ../land-detail.bin
 
       - name: Create GitHub Release and upload graph
         env:
@@ -82,5 +102,5 @@ jobs:
               --title "Routing Graph (depth ${{ inputs.depth || '16' }})" \
               --notes "Pre-generated sea routing graph at depth ${{ inputs.depth || '16' }}. Used by the Docker build." \
               --latest=false
-          gh release upload "$TAG" data/graph/sea-graph.json.gz --clobber
+          gh release upload "$TAG" data/graph/sea-graph.json.gz data/land-detail.bin.gz --clobber
           echo "✅ Graph uploaded to release: $TAG"

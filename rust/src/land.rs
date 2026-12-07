@@ -16,6 +16,8 @@ const RASTER_MAGIC: u64 = 0x5345415F52415354; // "SEA_RAST"
 const RASTER_VERSION: u32 = 4;
 const EDGE_SLACK_KM: f64 = 0.5;
 const DRAWN_KM: f64 = 0.15;
+/// Full-detail land near ports and corridors, looked up next to the land file.
+pub const DETAIL_FILE: &str = "land-detail.bin";
 
 #[derive(Clone, Copy)]
 enum Width {
@@ -46,6 +48,7 @@ pub struct LandClassifier {
     /// test. Empty when there is no waterways.geojson.
     corridor_segs: RTree<CorridorSeg>,
     corridor_lines: Vec<Vec<[f64; 2]>>,
+    detail: Option<crate::detail::DetailLand>,
 }
 
 /// One segment of a carved corridor centerline, with the corridor's half-width.
@@ -237,9 +240,11 @@ impl LandClassifier {
         let ways = crate::waterways::load(&ways_path).unwrap_or_default();
         let ways_fp = crate::waterways::fingerprint(&ways_path);
 
-        // Try loading cached raster first
-        let raster_path = format!("{}.raster", path);
-        let raster = if let Ok(cached) = Self::load_raster_cache(&raster_path, ways_fp) {
+        let cache_paths = raster_cache_paths(path);
+        let cached = cache_paths
+            .iter()
+            .find_map(|p| Self::load_raster_cache(p, ways_fp).ok());
+        let raster = if let Some(cached) = cached {
             println!("  Land raster loaded from cache ({} MB).",
                 (cached.len() * 8) / 1_048_576);
             cached
@@ -257,10 +262,16 @@ impl LandClassifier {
                 );
             }
 
-            if let Err(e) = Self::save_raster_cache(&raster_path, &raster, ways_fp) {
-                eprintln!("  Warning: could not save raster cache: {}", e);
-            } else {
-                println!("  Raster cached to: {}", raster_path);
+            let mut errors = Vec::new();
+            match cache_paths.iter().find(|p| match Self::save_raster_cache(p, &raster, ways_fp) {
+                Ok(()) => true,
+                Err(e) => {
+                    errors.push(format!("{}: {}", p, e));
+                    false
+                }
+            }) {
+                Some(p) => println!("  Raster cached to: {}", p),
+                None => eprintln!("  Warning: could not save raster cache: {}", errors.join("; ")),
             }
             raster
         };
@@ -288,6 +299,18 @@ impl LandClassifier {
         let corridor_segs = RTree::bulk_load(corridor_entries);
         let corridor_lines = ways.iter().map(|w| w.points.clone()).collect();
 
+        let detail_path = std::path::Path::new(path).with_file_name(DETAIL_FILE);
+        let detail = if detail_path.exists() {
+            let d = crate::detail::DetailLand::load(&detail_path.to_string_lossy())?;
+            println!(
+                "  Full-detail land: {} cells, {} segments",
+                d.cell_count(), d.segment_count()
+            );
+            Some(d)
+        } else {
+            None
+        };
+
         println!("  {} island-scale rings kept for precise tests", island_rings.len());
         println!(
             "  {} continental rings indexed as {} segments",
@@ -295,7 +318,7 @@ impl LandClassifier {
         );
         Ok(LandClassifier {
             tree, raster, island_rings, island_tree, coast_rings, coast_segs, island_segs,
-            corridor_segs, corridor_lines,
+            corridor_segs, corridor_lines, detail,
         })
     }
 
@@ -390,12 +413,23 @@ impl LandClassifier {
     }
 
     fn save_raster_cache(path: &str, raster: &[u64], fp: u64) -> Result<(), Box<dyn std::error::Error>> {
-        let mut f = fs::File::create(path)?;
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = format!("{}.{}.tmp", path, std::process::id());
+        Self::write_raster(&tmp, raster, fp)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    fn write_raster(path: &str, raster: &[u64], fp: u64) -> Result<(), Box<dyn std::error::Error>> {
+        let mut f = std::io::BufWriter::new(fs::File::create(path)?);
         f.write_all(&RASTER_MAGIC.to_le_bytes())?;
         f.write_all(&RASTER_VERSION.to_le_bytes())?;
         f.write_all(&(raster.len() as u32).to_le_bytes())?;
         f.write_all(&fp.to_le_bytes())?;
         for &word in raster { f.write_all(&word.to_le_bytes())?; }
+        f.flush()?;
         Ok(())
     }
 
@@ -546,6 +580,13 @@ impl LandClassifier {
     }
 
     fn in_polygons(&self, lon: f64, lat: f64) -> bool {
+        if let Some(land) = self.detail.as_ref().and_then(|d| d.contains(lon, lat)) {
+            return land;
+        }
+        self.in_simplified(lon, lat)
+    }
+
+    fn in_simplified(&self, lon: f64, lat: f64) -> bool {
         let envelope = AABB::from_corners([lon, lat], [lon, lat]);
         let mut inside = false;
         let mut tested_any = false;
@@ -622,18 +663,27 @@ impl LandClassifier {
     pub fn polygon_land_km(&self, a: [f64; 2], b: [f64; 2]) -> f64 {
         let (min_lon, max_lon) = (a[0].min(b[0]), a[0].max(b[0]));
         let (min_lat, max_lat) = (a[1].min(b[1]), a[1].max(b[1]));
-        if !self.overlaps_land(min_lon, min_lat, max_lon, max_lat) {
+        if !self.overlaps_land(min_lon, min_lat, max_lon, max_lat) && !self.touches_detail(a, b) {
             return 0.0;
         }
         let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
         self.polygon_runs(a, b).iter().map(|(t0, t1)| (t1 - t0) * total).sum()
     }
 
+    fn touches_detail(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        self.detail.as_ref().is_some_and(|d| {
+            planar_pieces(a, b).into_iter().any(|(pa, pb, _, _)| d.touches(pa, pb))
+        })
+    }
+
     fn runs(&self, a: [f64; 2], b: [f64; 2], width: Width) -> Vec<(f64, f64)> {
         let (min_lon, max_lon) = (a[0].min(b[0]), a[0].max(b[0]));
         let (min_lat, max_lat) = (a[1].min(b[1]), a[1].max(b[1]));
         let near_corridor = self.overlaps_corridor_wrapped(min_lon, min_lat, max_lon, max_lat);
-        if !near_corridor && !self.overlaps_land(min_lon, min_lat, max_lon, max_lat) {
+        if !near_corridor
+            && !self.overlaps_land(min_lon, min_lat, max_lon, max_lat)
+            && !self.touches_detail(a, b)
+        {
             return Vec::new();
         }
         let mut runs = self.polygon_runs(a, b);
@@ -644,8 +694,29 @@ impl LandClassifier {
     }
 
     fn polygon_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
+        let simplified = self.simplified_runs(a, b);
+        let Some(detail) = &self.detail else {
+            return simplified;
+        };
+        let mut covered = Vec::new();
+        let mut land = Vec::new();
+        for (pa, pb, t0, t1) in planar_pieces(a, b) {
+            let (c, l) = detail.runs(pa, pb);
+            let map = |(u0, u1): (f64, f64)| (t0 + u0 * (t1 - t0), t0 + u1 * (t1 - t0));
+            covered.extend(c.into_iter().map(map));
+            land.extend(l.into_iter().map(map));
+        }
+        if covered.is_empty() {
+            return simplified;
+        }
+        let covered = crate::detail::merge(covered);
+        land.extend(outside(&simplified, &covered));
+        crate::detail::merge(land)
+    }
+
+    fn simplified_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
         let crossings = self.ring_crossings(a, b);
-        let mut on_land = self.in_polygons(wrap_lon(a[0]), a[1]);
+        let mut on_land = self.in_simplified(wrap_lon(a[0]), a[1]);
         let mut runs = Vec::new();
         let mut start = 0.0;
         for &t in crossings.iter().chain(std::iter::once(&1.0)) {
@@ -765,6 +836,22 @@ impl LandClassifier {
     }
 }
 
+/// Where the raster cache may live: next to the land file, then in
+/// `MARLIN_CACHE_DIR` or the system temp dir for a read-only data dir.
+fn raster_cache_paths(land_path: &str) -> Vec<String> {
+    let name = std::path::Path::new(land_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "land".into());
+    let dir = std::env::var_os("MARLIN_CACHE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("marlin"));
+    vec![
+        format!("{}.raster", land_path),
+        dir.join(format!("{}.raster", name)).to_string_lossy().into_owned(),
+    ]
+}
+
 #[inline]
 fn wrap_lon(lon: f64) -> f64 {
     (lon + 180.0).rem_euclid(360.0) - 180.0
@@ -801,8 +888,29 @@ fn planar_pieces(a: [f64; 2], b: [f64; 2]) -> Vec<([f64; 2], [f64; 2], f64, f64)
     ]
 }
 
+/// The parts of `runs` outside every interval in `covered`; both sorted.
+fn outside(runs: &[(f64, f64)], covered: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for &(s, e) in runs {
+        let mut start = s;
+        for &(c0, c1) in covered {
+            if c1 <= start || c0 >= e {
+                continue;
+            }
+            if c0 > start {
+                out.push((start, c0));
+            }
+            start = start.max(c1);
+        }
+        if e > start {
+            out.push((start, e));
+        }
+    }
+    out
+}
+
 #[inline]
-fn crossing(p: [f64; 2], q: [f64; 2], r0: [f64; 2], r1: [f64; 2]) -> Option<f64> {
+pub(crate) fn crossing(p: [f64; 2], q: [f64; 2], r0: [f64; 2], r1: [f64; 2]) -> Option<f64> {
     let (rx, ry) = (q[0] - p[0], q[1] - p[1]);
     let (sx, sy) = (r1[0] - r0[0], r1[1] - r0[1]);
     let denom = rx * sy - ry * sx;
@@ -841,6 +949,24 @@ pub(crate) mod tests {
             None => { let _ = fs::remove_file(&ways_path); }
         }
         LandClassifier::load(land_path.to_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_read_only_data_dir_caches_the_raster_elsewhere() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join("marlin_ro_data");
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o755));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let land = dir.join("ro_land.geojson.json");
+        fs::write(&land, THIN_ISLAND).unwrap();
+        let fallback = &raster_cache_paths(land.to_str().unwrap())[1];
+        let _ = fs::remove_file(fallback);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        LandClassifier::load(land.to_str().unwrap()).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!dir.join("ro_land.geojson.json.raster").exists());
+        assert!(std::path::Path::new(fallback).exists(), "{fallback}");
     }
 
     const THIN_ISLAND: &str = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":

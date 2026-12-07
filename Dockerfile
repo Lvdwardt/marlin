@@ -36,6 +36,11 @@ COPY data/osm_land_simplified.geojson.json /app/data/osm_land_simplified.geojson
 # at startup, so the server must agree with whatever built the graph.
 COPY data/waterways.geojson /app/data/waterways.geojson
 
+COPY data/land-detail.bin /app/data/land-detail.bin
+
+# Build the land raster cache now: /app/data is read-only to the sea user.
+RUN /app/marlin warm /app/data
+
 COPY viewer.html /app/viewer.html
 
 USER sea

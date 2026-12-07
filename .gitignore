@@ -1,5 +1,6 @@
 # Land data files (see README for download instructions)
 data/*.geojson.json
+data/land-detail.bin
 
 # Generated graph (regenerated from land data at build time)
 data/graph/
