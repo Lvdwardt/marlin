@@ -21,6 +21,7 @@ pub const K: usize = 8;
 /// default. Edge weights only grow with the penalty, so the bound holds for
 /// any request at or above it.
 pub const PENALTY: f32 = crate::server::DEFAULT_PENALTY;
+const _: () = assert!(PENALTY >= 1.0);
 
 /// Shortest-path distances from each landmark to every node, for the ALT
 /// lower bound `max |d(L, t) - d(L, v)|`. Stored as f32, so the bound is
@@ -124,7 +125,6 @@ mod tests {
         std::fs::write(&path, json).unwrap();
         let graph = Graph::load(path.to_str().unwrap()).unwrap();
         let lm = Landmarks::compute(&graph, 2);
-        assert!(PENALTY >= 1.0);
         let t = lm.target(2);
         let truth = dijkstra(&graph, 2, &mut [0.0; 4], &mut RadixHeap::new());
         for v in [0, 1, 3] {
