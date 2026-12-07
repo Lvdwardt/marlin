@@ -11,6 +11,9 @@ mod waterways;
 mod channels;
 mod detail;
 mod lanes;
+mod bench;
+mod landmarks;
+mod radix_heap;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -29,6 +32,7 @@ async fn main() {
         "audit" => run_audit(&args),
         "find-channels" => run_find_channels(&args),
         "build-detail" => run_build_detail(&args),
+        "bench" => run_bench(&args),
         "warm" => {
             let data_dir = args.get(2).map(|s| s.as_str()).unwrap_or("../data");
             land::LandClassifier::load(&land_path(data_dir)).expect("Failed to load land data");
@@ -392,6 +396,54 @@ async fn run_generate(args: &[String]) {
     );
 }
 
+fn run_bench(args: &[String]) {
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let pairs = args.get(2).expect("usage: marlin bench <pairs.json> <data-dir> <out.jsonl> [--penalty 8] [--threads 1] [--no-landmarks]");
+    let data_dir = args.get(3).map(|s| s.as_str()).unwrap_or("../data");
+    let out = args.get(4).map(|s| s.as_str()).unwrap_or("bench.jsonl");
+    let penalty = flag("--penalty").and_then(|v| v.parse().ok()).unwrap_or(8.0);
+    let threads = flag("--threads").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let t0 = Instant::now();
+    let (graph, classifier) = load_graph_and_land(data_dir, !args.iter().any(|a| a == "--no-landmarks"));
+    println!("loaded in {:.1}s", t0.elapsed().as_secs_f64());
+    bench::run(&graph, &classifier, pairs, out, penalty, threads);
+}
+
+/// Load the graph, then its landmarks alongside the land data so they add no
+/// time to startup.
+fn load_graph_and_land(data_dir: &str, with_landmarks: bool) -> (graph::Graph, land::LandClassifier) {
+    let t0 = Instant::now();
+    let mut graph = graph::Graph::load(&format!("{}/graph/sea-graph.json", data_dir)).expect("Failed to load graph");
+    println!(
+        "  {} nodes, {} edges loaded in {}ms",
+        graph.node_count, graph.edge_count,
+        t0.elapsed().as_millis()
+    );
+    let (landmarks, classifier) = std::thread::scope(|s| {
+        let lm = with_landmarks.then(|| {
+            let graph = &graph;
+            s.spawn(move || {
+                let t = Instant::now();
+                let lm = landmarks::Landmarks::compute(graph, LANDMARK_THREADS);
+                println!("  {} landmarks in {}ms", landmarks::K, t.elapsed().as_millis());
+                lm
+            })
+        });
+        let classifier = land::LandClassifier::load(&land_path(data_dir)).expect("Failed to load land data");
+        println!(
+            "  {} land rings loaded in {}ms",
+            classifier.ring_count(),
+            t0.elapsed().as_millis()
+        );
+        (lm.map(|h| h.join().expect("landmarks")), classifier)
+    });
+    graph.landmarks = landmarks;
+    (graph, classifier)
+}
+
+/// Threads the landmark Dijkstras share while the land data loads.
+const LANDMARK_THREADS: usize = 2;
+
 fn router_pool_size() -> usize {
     std::env::var("MARLIN_ROUTERS")
         .ok()
@@ -405,28 +457,7 @@ async fn run_server(args: &[String]) {
 
     let data_dir = args.get(2).map(|s| s.as_str()).unwrap_or("../data");
 
-    // Load graph
-    let graph_path = format!("{}/graph/sea-graph.json", data_dir);
-    let graph = graph::Graph::load(&graph_path).expect("Failed to load graph");
-    println!(
-        "  {} nodes, {} edges loaded in {}ms",
-        graph.node_count, graph.edge_count,
-        t0.elapsed().as_millis()
-    );
-
-    // Load land classifier
-    let land_path = format!("{}/osm_land_simplified.geojson.json", data_dir);
-    let land_path = if std::path::Path::new(&land_path).exists() {
-        land_path
-    } else {
-        format!("{}/ne_10m_land.geojson.json", data_dir)
-    };
-    let classifier = land::LandClassifier::load(&land_path).expect("Failed to load land data");
-    println!(
-        "  {} land rings loaded in {}ms",
-        classifier.ring_count(),
-        t0.elapsed().as_millis()
-    );
+    let (graph, classifier) = load_graph_and_land(data_dir, true);
 
     let viewer_path = format!("{}/../viewer.html", data_dir);
     let node_count = graph.node_count;

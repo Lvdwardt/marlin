@@ -28,6 +28,8 @@ pub struct Graph {
     pub main_comp: u32,
     /// Node count per component, indexed by component id.
     pub comp_sizes: Vec<usize>,
+    /// ALT landmark distances. The router falls back to the haversine bound without them.
+    pub landmarks: Option<crate::landmarks::Landmarks>,
 }
 
 #[derive(Clone)]
@@ -196,6 +198,7 @@ impl Graph {
             component,
             main_comp,
             comp_sizes,
+            landmarks: None,
         })
     }
 

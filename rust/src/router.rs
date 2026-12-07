@@ -1,6 +1,7 @@
 use crate::graph::Graph;
 use crate::land::LandClassifier;
-use std::collections::BinaryHeap;
+use crate::landmarks;
+use crate::radix_heap::RadixHeap;
 use std::time::Instant;
 
 #[allow(dead_code)]
@@ -11,6 +12,10 @@ pub struct RouteResult {
     pub distance_km: f64,
     pub nodes_explored: usize,
     pub time_ms: f64,
+    /// Time spent snapping both ends to the graph.
+    pub snap_ms: f64,
+    /// Time spent in the graph search alone.
+    pub search_ms: f64,
 }
 
 /// Per-node scratch entry. Keyed by epoch so the whole array can be
@@ -28,6 +33,7 @@ struct Entry {
 pub struct Router {
     entries: Vec<Entry>,
     generation: u32,
+    open: RadixHeap,
 }
 
 const MAX_GENERATION: u32 = u32::MAX >> 1;
@@ -37,7 +43,7 @@ impl Router {
         let entries = (0..node_count)
             .map(|_| Entry { tag: 0, came_from: u32::MAX, g_score: f64::INFINITY })
             .collect();
-        Router { entries, generation: 1 }
+        Router { entries, generation: 1, open: RadixHeap::new() }
     }
 
     #[inline]
@@ -74,6 +80,7 @@ impl Router {
 
         let start = snap_to_water(graph, classifier, from_lon, from_lat).node;
         let end   = snap_to_water(graph, classifier, to_lon, to_lat).node;
+        let snap_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         if start == end {
             // Both ports snap to the same graph node. Return the true port
@@ -90,95 +97,98 @@ impl Router {
                 distance_km: haversine_km(from_lon, from_lat, to_lon, to_lat),
                 nodes_explored: 0,
                 time_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                snap_ms,
+                search_ms: 0.0,
             });
         }
 
-        // O(1) — only touched entries pay initialization cost
-        self.reset();
+        let nodes_explored = self.search(graph, start, end, coastal_penalty)?;
+        let search_ms = t0.elapsed().as_secs_f64() * 1000.0 - snap_ms;
+        // Reconstruct path
+        let mut path = Vec::new();
+        let mut on_lane = Vec::new();
+        let mut id = end;
+        loop {
+            path.push([graph.lon(id), graph.lat(id)]);
+            on_lane.push(graph.depth(id) == crate::graph_builder::LANE_DEPTH);
+            let cf = self.entries[id].came_from;
+            if cf == u32::MAX { break; }
+            id = cf as usize;
+        }
+        path.reverse();
+        on_lane.reverse();
+        // The path begins/ends at the snapped graph nodes, not the real
+        // ports. For well-connected coastal ports the snapped node sits
+        // metres offshore so nobody noticed; for isolated ports (small
+        // islands like Bermuda) it can be hundreds of km away, leaving
+        // the line nowhere near the pin. Stitch the true port coordinates
+        // onto the ends when the connector stays in open water.
+        let connector_km = stitch_endpoints(
+            &mut path, &mut on_lane, classifier,
+            from_lon, from_lat, to_lon, to_lat,
+        );
+        unwrap_lons(&mut path);
+        let kept = douglas_peucker(&path, &on_lane, 0.01, classifier);
+        Some(RouteResult {
+            path: kept.iter().map(|&i| path[i]).collect(),
+            on_lane: kept.iter().map(|&i| on_lane[i]).collect(),
+            distance_km: self.entries[end].g_score + connector_km,
+            nodes_explored,
+            time_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            snap_ms,
+            search_ms,
+        })
+    }
 
-        let end_lon = graph.lon(end);
-        let end_lat = graph.lat(end);
+    /// A* from `start` to `end`. On success the `came_from` chain from `end`
+    /// leads back to `start`; returns how many nodes were expanded.
+    fn search(&mut self, graph: &Graph, start: usize, end: usize, coastal_penalty: f32) -> Option<usize> {
+        self.reset();
+        let (end_lon, end_lat) = (graph.lon(end), graph.lat(end));
+        let alt = graph.landmarks.as_ref().filter(|_| coastal_penalty >= landmarks::PENALTY).map(|l| l.target(end));
+        let heuristic = |v: usize| -> f64 {
+            match &alt {
+                Some(a) => a.bound(v).max(ALT_HAVERSINE_SCALE * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat)),
+                None => HEURISTIC_SCALE * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat),
+            }
+        };
 
         self.get(start).g_score = 0.0;
-
-        let mut open = BinaryHeap::<AStarNode>::new();
-        open.push(AStarNode {
-            f: HEURISTIC_SCALE * haversine_km(graph.lon(start), graph.lat(start), end_lon, end_lat),
-            node: start as u32,
-        });
+        let mut open = std::mem::take(&mut self.open);
+        open.clear();
+        open.push(heuristic(start), start as u32);
 
         let mut nodes_explored = 0usize;
-        const MAX_STEPS: usize = 5_000_000;
-
-        while let Some(AStarNode { node, .. }) = open.pop() {
+        let mut found = None;
+        while let Some((_, node)) = open.pop() {
             let cur = node as usize;
-
             if cur == end {
-                // Reconstruct path
-                let mut path = Vec::new();
-                let mut on_lane = Vec::new();
-                let mut id = end;
-                loop {
-                    path.push([graph.lon(id), graph.lat(id)]);
-                    on_lane.push(graph.depth(id) == crate::graph_builder::LANE_DEPTH);
-                    let cf = self.entries[id].came_from;
-                    if cf == u32::MAX { break; }
-                    id = cf as usize;
-                }
-                path.reverse();
-                on_lane.reverse();
-                // The path begins/ends at the snapped graph nodes, not the real
-                // ports. For well-connected coastal ports the snapped node sits
-                // metres offshore so nobody noticed; for isolated ports (small
-                // islands like Bermuda) it can be hundreds of km away, leaving
-                // the line nowhere near the pin. Stitch the true port coordinates
-                // onto the ends when the connector stays in open water.
-                let connector_km = stitch_endpoints(
-                    &mut path, &mut on_lane, classifier,
-                    from_lon, from_lat, to_lon, to_lat,
-                );
-                unwrap_lons(&mut path);
-                let kept = douglas_peucker(&path, &on_lane, 0.01, classifier);
-                return Some(RouteResult {
-                    path: kept.iter().map(|&i| path[i]).collect(),
-                    on_lane: kept.iter().map(|&i| on_lane[i]).collect(),
-                    distance_km: self.entries[end].g_score + connector_km,
-                    nodes_explored,
-                    time_ms: t0.elapsed().as_secs_f64() * 1000.0,
-                });
+                found = Some(nodes_explored);
+                break;
             }
-
-            {
+            let cur_g = {
                 let e = self.get(cur);
                 if e.tag & 1 == 1 { continue; }
                 e.tag |= 1;
-            }
-
+                e.g_score
+            };
             nodes_explored += 1;
             if nodes_explored >= MAX_STEPS {
                 eprintln!("A* cap hit after {nodes_explored} nodes");
-                return None;
+                break;
             }
-
-            let cur_g = self.entries[cur].g_score;
-
             for (neighbor, base_w, dr) in graph.edges(cur) {
-                if self.get(neighbor).tag & 1 == 1 { continue; }
-
-                let w = edge_weight(base_w, dr, coastal_penalty) as f64;
-                let tentative_g = cur_g + w;
-
+                let tentative_g = cur_g + edge_weight(base_w, dr, coastal_penalty) as f64;
                 let nb = self.get(neighbor);
-                if tentative_g < nb.g_score {
+                if nb.tag & 1 == 0 && tentative_g < nb.g_score {
                     nb.g_score = tentative_g;
                     nb.came_from = cur as u32;
-                    let h = HEURISTIC_SCALE * haversine_km(graph.lon(neighbor), graph.lat(neighbor), end_lon, end_lat);
-                    open.push(AStarNode { f: tentative_g + h, node: neighbor as u32 });
+                    open.push(tentative_g + heuristic(neighbor), neighbor as u32);
                 }
             }
         }
-
-        None
+        self.open = open;
+        found
     }
 }
 
@@ -213,6 +223,13 @@ pub const LANE_COST: f32 = 0.7;
 /// distance-to-go by it keeps the A* estimate from overshooting, so a lane
 /// that bends away from the target is still found.
 const HEURISTIC_SCALE: f64 = LANE_COST as f64;
+
+/// The lowest cost per great-circle km of any edge: a short lane edge whose
+/// stored length was rounded down to 0.1 km. Next to the landmark bound the
+/// haversine term uses this, so the estimate stays consistent on every edge.
+const ALT_HAVERSINE_SCALE: f64 = 0.57;
+
+const MAX_STEPS: usize = 5_000_000;
 
 /// How many candidate nodes to consider when snapping a port to the graph.
 const SNAP_CANDIDATES: usize = 16;
@@ -321,7 +338,7 @@ pub const COASTAL_THRESHOLD: f32 = 0.9;
 /// length, the tightest cells near land cost up to `coastal_penalty` times it.
 /// An edge between two lane nodes, depth ratio 0, costs `LANE_COST` times it.
 #[inline]
-fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 {
+pub fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 {
     if depth_ratio == 0.0 {
         base_weight * LANE_COST
     } else if depth_ratio <= COASTAL_THRESHOLD {
@@ -332,23 +349,6 @@ fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 
     }
 }
 
-#[derive(PartialEq)]
-struct AStarNode {
-    f: f64,
-    node: u32,
-}
-
-impl Eq for AStarNode {}
-
-impl PartialOrd for AStarNode {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
-}
-
-impl Ord for AStarNode {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other.f.partial_cmp(&self.f).unwrap_or(std::cmp::Ordering::Equal)
-    }
-}
 
 /// Douglas-Peucker simplification that never drops a point when the chord
 /// replacing it would cross land. The path's two ends are port pins, so the
