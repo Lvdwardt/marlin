@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = []
+# dependencies = ["shapely>=2", "numpy"]
 # ///
 """Build rust/tests/fixtures/regression-pairs.json from a sweep of a reference graph.
 
