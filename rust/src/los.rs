@@ -134,23 +134,28 @@ pub fn can_skip(
 pub(crate) fn raster_clear(from: &[f64; 2], to: &[f64; 2], classifier: &LandClassifier) -> bool {
     let dlon = to[0] - from[0];
     let dlat = to[1] - from[1];
+    let approx_km = (dlon * dlon + dlat * dlat).sqrt() * 111.0;
+
+    if approx_km < 12.0 {
+        if sample_line(from[0], from[1], dlon, dlat, approx_km, classifier, 1.0) {
+            return true;
+        }
+        let (min_lon, max_lon) = if from[0] < to[0] { (from[0], to[0]) } else { (to[0], from[0]) };
+        let (min_lat, max_lat) = if from[1] < to[1] { (from[1], to[1]) } else { (to[1], from[1]) };
+        return !classifier.overlaps_land(min_lon, min_lat, max_lon, max_lat);
+    }
 
     let (min_lon, max_lon) = if from[0] < to[0] { (from[0], to[0]) } else { (to[0], from[0]) };
     let (min_lat, max_lat) = if from[1] < to[1] { (from[1], to[1]) } else { (to[1], from[1]) };
 
-    // O(1) fast path: entire corridor is open ocean
     if !classifier.overlaps_land(min_lon, min_lat, max_lon, max_lat) {
         return true;
     }
 
-    let approx_km = (dlon * dlon + dlat * dlat).sqrt() * 111.0;
-
     if approx_km < 200.0 {
-        // Short coastal segment: 1km sampling, ±3km band
         return sample_line(from[0], from[1], dlon, dlat, approx_km, classifier, 1.0);
     }
 
-    // Long coastal line: split into ≤100km chunks
     let num_segments = (approx_km / 100.0).ceil() as usize;
     for s in 0..num_segments {
         let t0 = s as f64 / num_segments as f64;
@@ -161,10 +166,13 @@ pub(crate) fn raster_clear(from: &[f64; 2], to: &[f64; 2], classifier: &LandClas
         let s_lon2 = from[0] + t1 * dlon;
         let s_lat2 = from[1] + t1 * dlat;
 
+        if classifier.is_open_water_segment([s_lon1, s_lat1], [s_lon2, s_lat2]) {
+            continue;
+        }
+
         let (min_lon, max_lon) = if s_lon1 < s_lon2 { (s_lon1, s_lon2) } else { (s_lon2, s_lon1) };
         let (min_lat, max_lat) = if s_lat1 < s_lat2 { (s_lat1, s_lat2) } else { (s_lat2, s_lat1) };
 
-        // This 100km chunk is open ocean — skip sampling
         if !classifier.overlaps_land(min_lon, min_lat, max_lon, max_lat) {
             continue;
         }
