@@ -19,7 +19,7 @@ pub fn simplify(
     let mut result = vec![path[0]];
     let mut current = 0;
     let n = path.len();
-    let corridor_land = corridor_land_prefix(path, classifier);
+    let corridor_land = corridor_land_prefix_opt(path, classifier);
     let mut lane_prefix = Vec::with_capacity(n + 1);
     lane_prefix.push(0u32);
     for &lane in on_lane {
@@ -35,7 +35,9 @@ pub fn simplify(
             {
                 break;
             }
-            let replaced = corridor_land[j] - corridor_land[current];
+            let replaced = corridor_land
+                .as_ref()
+                .map_or(0.0, |c| c[j] - c[current]);
             if can_skip(&path[current], &path[j], classifier, current == 0, j == n - 1)
                 && !adds_corridor_land(classifier, path[current], path[j], replaced)
             {
@@ -63,11 +65,28 @@ pub fn keeps_to_lanes(stretch: &[[f64; 2]], on_lane: &[bool]) -> bool {
     let k = ((a[1] + b[1]) / 2.0).to_radians().cos();
     let (dx, dy) = ((b[0] - a[0]) * k, b[1] - a[1]);
     let len2 = dx * dx + dy * dy;
-    stretch.iter().zip(on_lane).skip(1).take(stretch.len().saturating_sub(2)).filter(|(_, lane)| **lane).all(|(p, _)| {
-        let (px, py) = ((p[0] - a[0]) * k, p[1] - a[1]);
-        let t = if len2 > 0.0 { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-        ((px - t * dx).powi(2) + (py - t * dy).powi(2)).sqrt() * 111.0 <= LANE_KEEP_KM
-    })
+    let inv_len2 = if len2 > 0.0 { 1.0 / len2 } else { 0.0 };
+    let limit2 = (LANE_KEEP_KM / 111.0) * (LANE_KEEP_KM / 111.0);
+    stretch
+        .iter()
+        .zip(on_lane)
+        .skip(1)
+        .take(stretch.len().saturating_sub(2))
+        .filter(|(_, lane)| **lane)
+        .all(|(p, _)| {
+            let (px, py) = ((p[0] - a[0]) * k, p[1] - a[1]);
+            let t = ((px * dx + py * dy) * inv_len2).clamp(0.0, 1.0);
+            let ex = px - t * dx;
+            let ey = py - t * dy;
+            ex * ex + ey * ey <= limit2
+        })
+}
+
+pub(crate) fn corridor_land_prefix_opt(path: &[[f64; 2]], classifier: &LandClassifier) -> Option<Vec<f64>> {
+    if !path.windows(2).any(|w| classifier.near_corridor(w[0], w[1])) {
+        return None;
+    }
+    Some(corridor_land_prefix(path, classifier))
 }
 
 /// Running total of the polygon land each segment of `path` covers inside
@@ -112,7 +131,7 @@ pub fn can_skip(
         && classifier.drawn_segment_clear(*from, *to, from_berth, to_berth, BERTH_KM)
 }
 
-fn raster_clear(from: &[f64; 2], to: &[f64; 2], classifier: &LandClassifier) -> bool {
+pub(crate) fn raster_clear(from: &[f64; 2], to: &[f64; 2], classifier: &LandClassifier) -> bool {
     let dlon = to[0] - from[0];
     let dlat = to[1] - from[1];
 
