@@ -130,62 +130,303 @@ fn push_run(out: &mut Vec<(f64, f64)>, s: f64, e: f64) {
     out.push((s, e));
 }
 
-impl SimplifiedGrid {
-    fn build(rings: &[Ring]) -> Self {
-        let mut row_xs: Vec<Vec<f64>> = (0..SIMP_ROWS).map(|_| Vec::new()).collect();
-        let mut raw_segs: Vec<[f64; 4]> = Vec::new();
-        let mut pairs: Vec<(u32, u32)> = Vec::new();
+struct BitGrid {
+    coarse: Vec<u64>,
+    fine: Vec<u64>,
+}
 
-        for ring in rings {
-            let n = ring.len();
-            if n < 3 {
-                continue;
+impl BitGrid {
+    fn new() -> Self {
+        BitGrid {
+            coarse: vec![0u64; (SIMP_COARSE_COLS * SIMP_COARSE_ROWS).div_ceil(64)],
+            fine: vec![0u64; (SIMP_COLS * SIMP_ROWS).div_ceil(64)],
+        }
+    }
+
+    #[inline]
+    fn fine_set(&mut self, fc: usize, fr: usize) {
+        let idx = fr * SIMP_COLS + fc;
+        self.fine[idx >> 6] |= 1u64 << (idx & 63);
+        let ci = (fr / SIMP_SUB) * SIMP_COARSE_COLS + (fc / SIMP_SUB);
+        self.coarse[ci >> 6] |= 1u64 << (ci & 63);
+    }
+
+    #[inline]
+    fn fine_get(&self, fc: usize, fr: usize) -> bool {
+        let idx = fr * SIMP_COLS + fc;
+        (self.fine[idx >> 6] >> (idx & 63)) & 1 != 0
+    }
+
+    #[inline]
+    fn coarse_get(&self, cc: usize, cr: usize) -> bool {
+        let idx = cr * SIMP_COARSE_COLS + cc;
+        (self.coarse[idx >> 6] >> (idx & 63)) & 1 != 0
+    }
+
+    fn from_corridors(entries: &[CorridorSeg]) -> Self {
+        let mut grid = Self::new();
+        for seg in entries {
+            let r0 = (((seg.min_lat + 90.0) / SIMP_STEP).floor() as i64)
+                .clamp(0, SIMP_ROWS as i64 - 1) as usize;
+            let r1 = (((seg.max_lat + 90.0) / SIMP_STEP).floor() as i64)
+                .clamp(0, SIMP_ROWS as i64 - 1) as usize;
+            let c0 = ((seg.min_lon + 180.0) / SIMP_STEP).floor() as i64;
+            let c1 = ((seg.max_lon + 180.0) / SIMP_STEP).floor() as i64;
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    let fc = c.rem_euclid(SIMP_COLS as i64) as usize;
+                    grid.fine_set(fc, r);
+                }
             }
-            let closed = ring[0] == ring[n - 1];
-            let edge_count = if closed { n - 1 } else { n };
-            for i in 0..edge_count {
-                let a = ring[i];
-                let b = ring[(i + 1) % n];
-                if a == b || (a[0] - b[0]).abs() > 180.0 {
-                    continue;
-                }
-                let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
-                let r0 = (((y0 + 90.0) / SIMP_STEP - 0.5).floor() as i64).max(0) as usize;
-                let r1 = (((y1 + 90.0) / SIMP_STEP - 0.5).ceil() as i64).min(SIMP_ROWS as i64 - 1) as usize;
-                for (r, xs) in row_xs.iter_mut().enumerate().take(r1 + 1).skip(r0) {
-                    let y = -90.0 + (r as f64 + 0.5) * SIMP_STEP;
-                    if (a[1] > y) != (b[1] > y) {
-                        xs.push(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
-                    }
-                }
-                let seg_id = raw_segs.len() as u32;
-                raw_segs.push([a[0], a[1], b[0], b[1]]);
-                let x_lo = a[0].min(b[0]).clamp(-180.0, 179.999_999_999);
-                let x_hi = a[0].max(b[0]).clamp(-180.0, 179.999_999_999);
-                let y_lo = y0.clamp(-90.0, 89.999_999_999);
-                let y_hi = y1.clamp(-90.0, 89.999_999_999);
-                let mut c0 = ((x_lo + 180.0) / SIMP_STEP).floor() as i64;
-                let c1 = ((x_hi + 180.0) / SIMP_STEP).floor() as i64;
-                let mut cr0 = ((y_lo + 90.0) / SIMP_STEP).floor() as i64;
-                let cr1 = ((y_hi + 90.0) / SIMP_STEP).floor() as i64;
-                if a[0] == b[0] && ((x_lo + 180.0) / SIMP_STEP).fract() == 0.0 && c0 > 0 {
-                    c0 -= 1;
-                }
-                if a[1] == b[1] && ((y_lo + 90.0) / SIMP_STEP).fract() == 0.0 && cr0 > 0 {
-                    cr0 -= 1;
-                }
-                if (c1 - c0) <= 1 && (cr1 - cr0) <= 1 {
-                    for r in cr0..=cr1 {
-                        for c in c0..=c1 {
-                            pairs.push(((r as usize * SIMP_COLS + c as usize) as u32, seg_id));
+        }
+        grid
+    }
+
+    fn build_open_water_blocked(
+        simplified: &SimplifiedGrid,
+        corridor_grid: &BitGrid,
+        detail: Option<&crate::detail::DetailLand>,
+        raster: &[u64],
+    ) -> Self {
+        const PAD_DEG: f64 = 0.032;
+        let row_words = SIMP_COLS.div_ceil(64);
+        let fine_rows: Vec<Vec<u64>> = (0..SIMP_ROWS)
+            .into_par_iter()
+            .map(|fr| {
+                let mut row_bits = vec![0u64; row_words];
+                let lat0 = -90.0 + fr as f64 * SIMP_STEP;
+                let lat1 = lat0 + SIMP_STEP;
+                let rr0 = (((lat0 - PAD_DEG + 90.0) / RASTER_CELL).floor() as i64)
+                    .clamp(0, RASTER_ROWS as i64 - 1) as usize;
+                let rr1 = (((lat1 + PAD_DEG + 90.0) / RASTER_CELL).floor() as i64)
+                    .clamp(0, RASTER_ROWS as i64 - 1) as usize;
+                for fc in 0..SIMP_COLS {
+                    let mut blocked = simplified.cell_code(fc, fr) != CELL_WATER
+                        || corridor_grid.fine_get(fc, fr)
+                        || detail.is_some_and(|d| d.has_any_at_eighth(fc, fr));
+                    if !blocked {
+                        let lon0 = -180.0 + fc as f64 * SIMP_STEP;
+                        let lon1 = lon0 + SIMP_STEP;
+                        let rc0 = ((lon0 - PAD_DEG + 180.0) / RASTER_CELL).floor() as i64;
+                        let rc1 = ((lon1 + PAD_DEG + 180.0) / RASTER_CELL).floor() as i64;
+                        'rows: for rr in rr0..=rr1 {
+                            let row_base = rr * RASTER_COLS;
+                            if rc0 >= 0 && rc1 < RASTER_COLS as i64 {
+                                let b0 = row_base + rc0 as usize;
+                                let b1 = row_base + rc1 as usize;
+                                let w0 = b0 >> 6;
+                                let w1 = b1 >> 6;
+                                if w0 == w1 {
+                                    let len = b1 - b0 + 1;
+                                    let mask = if len >= 64 { u64::MAX } else { (1u64 << len) - 1 } << (b0 & 63);
+                                    if raster[w0] & mask != 0 {
+                                        blocked = true;
+                                        break 'rows;
+                                    }
+                                } else {
+                                    if raster[w0] & (u64::MAX << (b0 & 63)) != 0 {
+                                        blocked = true;
+                                        break 'rows;
+                                    }
+                                    for &word in &raster[(w0 + 1)..w1] {
+                                        if word != 0 {
+                                            blocked = true;
+                                            break 'rows;
+                                        }
+                                    }
+                                    let end_bits = (b1 & 63) + 1;
+                                    let end_mask = if end_bits >= 64 { u64::MAX } else { (1u64 << end_bits) - 1 };
+                                    if raster[w1] & end_mask != 0 {
+                                        blocked = true;
+                                        break 'rows;
+                                    }
+                                }
+                            } else {
+                                for rc in rc0..=rc1 {
+                                    let col = rc.rem_euclid(RASTER_COLS as i64) as usize;
+                                    let bit = row_base + col;
+                                    if (raster[bit >> 6] >> (bit & 63)) & 1 != 0 {
+                                        blocked = true;
+                                        break 'rows;
+                                    }
+                                }
+                            }
                         }
                     }
-                } else {
-                    walk_grid(a, b, SIMP_STEP, SIMP_COLS as i64, SIMP_ROWS as i64, |c, r, _, _| {
-                        pairs.push(((r * SIMP_COLS + c) as u32, seg_id));
-                        true
-                    });
+                    if blocked {
+                        row_bits[fc >> 6] |= 1u64 << (fc & 63);
+                    }
                 }
+                row_bits
+            })
+            .collect();
+
+        let mut grid = Self::new();
+        for (fr, row_bits) in fine_rows.into_iter().enumerate() {
+            let base = fr * SIMP_COLS;
+            for (wi, mut w) in row_bits.into_iter().enumerate() {
+                if w == 0 {
+                    continue;
+                }
+                let fc_base = wi * 64;
+                if base & 63 == 0 {
+                    grid.fine[(base + fc_base) >> 6] |= w;
+                } else {
+                    let mut tmp = w;
+                    while tmp != 0 {
+                        let bit = tmp.trailing_zeros() as usize;
+                        tmp &= tmp - 1;
+                        let idx = base + fc_base + bit;
+                        grid.fine[idx >> 6] |= 1u64 << (idx & 63);
+                    }
+                }
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    w &= w - 1;
+                    let fc = fc_base + bit;
+                    let ci = (fr / SIMP_SUB) * SIMP_COARSE_COLS + (fc / SIMP_SUB);
+                    grid.coarse[ci >> 6] |= 1u64 << (ci & 63);
+                }
+            }
+        }
+        grid
+    }
+
+    #[inline]
+    fn planar_hits(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        let mut hit = false;
+        walk_grid(a, b, 1.0, SIMP_COARSE_COLS as i64, SIMP_COARSE_ROWS as i64, |cc, cr, c0, c1| {
+            if !self.coarse_get(cc, cr) {
+                return true;
+            }
+            let ca = lerp(a, b, c0);
+            let cb = lerp(a, b, c1);
+            walk_grid(ca, cb, SIMP_STEP, SIMP_COLS as i64, SIMP_ROWS as i64, |fc, fr, _, _| {
+                if self.fine_get(fc, fr) {
+                    hit = true;
+                    return false;
+                }
+                true
+            });
+            !hit
+        });
+        hit
+    }
+
+    #[inline]
+    fn segment_hits(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        planar_pieces(a, b).iter().any(|(pa, pb, _, _)| self.planar_hits(pa, pb))
+    }
+
+    fn hit_t_range(&self, a: [f64; 2], b: [f64; 2]) -> Option<(f64, f64)> {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for (pa, pb, pt0, pt1) in planar_pieces(a, b).iter() {
+            let pspan = pt1 - pt0;
+            walk_grid(pa, pb, 1.0, SIMP_COARSE_COLS as i64, SIMP_COARSE_ROWS as i64, |cc, cr, c0, c1| {
+                if !self.coarse_get(cc, cr) {
+                    return true;
+                }
+                let ca = lerp(pa, pb, c0);
+                let cb = lerp(pa, pb, c1);
+                let c_span = c1 - c0;
+                walk_grid(ca, cb, SIMP_STEP, SIMP_COLS as i64, SIMP_ROWS as i64, |fc, fr, f0, f1| {
+                    if self.fine_get(fc, fr) {
+                        let t0 = pt0 + (c0 + f0 * c_span) * pspan;
+                        let t1 = pt0 + (c0 + f1 * c_span) * pspan;
+                        if t0 < lo { lo = t0; }
+                        if t1 > hi { hi = t1; }
+                    }
+                    true
+                });
+                true
+            });
+        }
+        (lo <= hi).then_some((lo, hi))
+    }
+}
+
+type BuildChunk = (Vec<Vec<f64>>, Vec<[f64; 4]>, Vec<(u32, u32)>);
+
+impl SimplifiedGrid {
+    fn build(rings: &[Ring]) -> Self {
+        let chunks: Vec<BuildChunk> = rings
+            .par_chunks(256)
+            .map(|chunk| {
+                let mut local_row_xs: Vec<Vec<f64>> = (0..SIMP_ROWS).map(|_| Vec::new()).collect();
+                let mut local_segs: Vec<[f64; 4]> = Vec::new();
+                let mut local_pairs: Vec<(u32, u32)> = Vec::new();
+                for ring in chunk {
+                    let n = ring.len();
+                    if n < 3 {
+                        continue;
+                    }
+                    let closed = ring[0] == ring[n - 1];
+                    let edge_count = if closed { n - 1 } else { n };
+                    for i in 0..edge_count {
+                        let a = ring[i];
+                        let b = ring[(i + 1) % n];
+                        if a == b || (a[0] - b[0]).abs() > 180.0 {
+                            continue;
+                        }
+                        let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+                        let r0 = (((y0 + 90.0) / SIMP_STEP - 0.5).floor() as i64).max(0) as usize;
+                        let r1 = (((y1 + 90.0) / SIMP_STEP - 0.5).ceil() as i64).min(SIMP_ROWS as i64 - 1) as usize;
+                        for (r, xs) in local_row_xs.iter_mut().enumerate().take(r1 + 1).skip(r0) {
+                            let y = -90.0 + (r as f64 + 0.5) * SIMP_STEP;
+                            if (a[1] > y) != (b[1] > y) {
+                                xs.push(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+                            }
+                        }
+                        let seg_id = local_segs.len() as u32;
+                        local_segs.push([a[0], a[1], b[0], b[1]]);
+                        let x_lo = a[0].min(b[0]).clamp(-180.0, 179.999_999_999);
+                        let x_hi = a[0].max(b[0]).clamp(-180.0, 179.999_999_999);
+                        let y_lo = y0.clamp(-90.0, 89.999_999_999);
+                        let y_hi = y1.clamp(-90.0, 89.999_999_999);
+                        let mut c0 = ((x_lo + 180.0) / SIMP_STEP).floor() as i64;
+                        let c1 = ((x_hi + 180.0) / SIMP_STEP).floor() as i64;
+                        let mut cr0 = ((y_lo + 90.0) / SIMP_STEP).floor() as i64;
+                        let cr1 = ((y_hi + 90.0) / SIMP_STEP).floor() as i64;
+                        if a[0] == b[0] && ((x_lo + 180.0) / SIMP_STEP).fract() == 0.0 && c0 > 0 {
+                            c0 -= 1;
+                        }
+                        if a[1] == b[1] && ((y_lo + 90.0) / SIMP_STEP).fract() == 0.0 && cr0 > 0 {
+                            cr0 -= 1;
+                        }
+                        if (c1 - c0) <= 1 && (cr1 - cr0) <= 1 {
+                            for r in cr0..=cr1 {
+                                for c in c0..=c1 {
+                                    local_pairs.push(((r as usize * SIMP_COLS + c as usize) as u32, seg_id));
+                                }
+                            }
+                        } else {
+                            walk_grid(a, b, SIMP_STEP, SIMP_COLS as i64, SIMP_ROWS as i64, |c, r, _, _| {
+                                local_pairs.push(((r * SIMP_COLS + c) as u32, seg_id));
+                                true
+                            });
+                        }
+                    }
+                }
+                (local_row_xs, local_segs, local_pairs)
+            })
+            .collect();
+
+        let total_segs: usize = chunks.iter().map(|c| c.1.len()).sum();
+        let total_pairs: usize = chunks.iter().map(|c| c.2.len()).sum();
+        let mut row_xs: Vec<Vec<f64>> = (0..SIMP_ROWS).map(|_| Vec::new()).collect();
+        let mut raw_segs: Vec<[f64; 4]> = Vec::with_capacity(total_segs);
+        let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(total_pairs);
+        for (l_rows, l_segs, l_pairs) in chunks {
+            let base = raw_segs.len() as u32;
+            raw_segs.extend(l_segs);
+            for (r, xs) in l_rows.into_iter().enumerate() {
+                if !xs.is_empty() {
+                    row_xs[r].extend(xs);
+                }
+            }
+            for (k, s) in l_pairs {
+                pairs.push((k, s + base));
             }
         }
 
@@ -409,6 +650,106 @@ impl SimplifiedGrid {
             true
         });
     }
+
+    fn has_planar_land(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        let mut hit = false;
+        let mut xs: Vec<f64> = Vec::new();
+        walk_grid(a, b, 1.0, SIMP_COARSE_COLS as i64, SIMP_COARSE_ROWS as i64, |cc, cr, c0, c1| {
+            let cv = self.coarse[cr * SIMP_COARSE_COLS + cc];
+            if cv == CELL_WATER {
+                return true;
+            }
+            if cv == CELL_LAND {
+                if c1 > c0 {
+                    hit = true;
+                    return false;
+                }
+                return true;
+            }
+            let ca = lerp(a, b, c0);
+            let cb = lerp(a, b, c1);
+            let c_span = c1 - c0;
+            walk_grid(ca, cb, SIMP_STEP, SIMP_COLS as i64, SIMP_ROWS as i64, |fc, fr, f0, f1| {
+                let code = self.cell_code(fc, fr);
+                if code == CELL_WATER {
+                    return true;
+                }
+                let t0 = c0 + f0 * c_span;
+                let t1 = c0 + f1 * c_span;
+                if code == CELL_LAND {
+                    if t1 > t0 {
+                        hit = true;
+                        return false;
+                    }
+                    return true;
+                }
+                let bi = code as usize;
+                let tm = (t0 + t1) * 0.5;
+                let m = lerp(a, b, tm);
+                let p0 = lerp(a, b, t0);
+                let p1 = lerp(a, b, t1);
+                let c = [
+                    -180.0 + (fc as f64 + 0.5) * SIMP_STEP,
+                    -90.0 + (fr as f64 + 0.5) * SIMP_STEP,
+                ];
+                let (s_min_x, s_max_x) = (p0[0].min(p1[0]), p0[0].max(p1[0]));
+                let (s_min_y, s_max_y) = (p0[1].min(p1[1]), p0[1].max(p1[1]));
+                let (m_min_x, m_max_x) = (c[0].min(m[0]), c[0].max(m[0]));
+                let (m_min_y, m_max_y) = (c[1].min(m[1]), c[1].max(m[1]));
+                xs.clear();
+                let mut flips = 0u32;
+                for s in &self.segs[self.starts[bi] as usize..self.starts[bi + 1] as usize] {
+                    let (lo_x, hi_x) = if s[0] < s[2] { (s[0], s[2]) } else { (s[2], s[0]) };
+                    let (lo_y, hi_y) = if s[1] < s[3] { (s[1], s[3]) } else { (s[3], s[1]) };
+                    if hi_x >= s_min_x
+                        && lo_x <= s_max_x
+                        && hi_y >= s_min_y
+                        && lo_y <= s_max_y
+                        && let Some(t) = crossing(a, b, [s[0], s[1]], [s[2], s[3]])
+                        && t >= t0
+                        && t < t1
+                    {
+                        xs.push(t);
+                    }
+                    if hi_x >= m_min_x
+                        && lo_x <= m_max_x
+                        && hi_y >= m_min_y
+                        && lo_y <= m_max_y
+                        && crossing(c, m, [s[0], s[1]], [s[2], s[3]]).is_some()
+                    {
+                        flips += 1;
+                    }
+                }
+                let mid_land = self.center_land[bi] ^ (flips & 1 == 1);
+                if xs.is_empty() {
+                    if mid_land && t1 > t0 {
+                        hit = true;
+                        return false;
+                    }
+                    return true;
+                }
+                xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+                let before_mid = xs.iter().filter(|&&x| x < tm).count();
+                let mut on_land = mid_land ^ (before_mid & 1 == 1);
+                let mut start = t0;
+                for &x in &xs {
+                    if on_land && x > start {
+                        hit = true;
+                        return false;
+                    }
+                    on_land = !on_land;
+                    start = x;
+                }
+                if on_land && t1 > start {
+                    hit = true;
+                    return false;
+                }
+                true
+            });
+            !hit
+        });
+        hit
+    }
 }
 
 pub struct LandClassifier {
@@ -416,6 +757,8 @@ pub struct LandClassifier {
     raster: Vec<u64>,
     simplified: SimplifiedGrid,
     corridor_segs: RTree<CorridorSeg>,
+    corridor_grid: BitGrid,
+    open_water: BitGrid,
     corridor_lines: Vec<Vec<[f64; 2]>>,
     detail: Option<crate::detail::DetailLand>,
 }
@@ -597,13 +940,26 @@ impl LandClassifier {
             "  Simplified land grid: {} boundary cells, {} segments",
             simplified.center_land.len(), simplified.segs.len()
         );
+        let corridor_grid = BitGrid::from_corridors(&corridor_entries);
+        let open_water = BitGrid::build_open_water_blocked(
+            &simplified,
+            &corridor_grid,
+            detail.as_ref(),
+            &raster,
+        );
         let mut classifier = LandClassifier {
-            tree, raster, simplified,
-            corridor_segs: RTree::new(), corridor_lines, detail,
+            tree,
+            raster,
+            simplified,
+            corridor_segs: RTree::new(),
+            corridor_grid,
+            open_water,
+            corridor_lines,
+            detail,
         };
-        for seg in &mut corridor_entries {
+        corridor_entries.par_iter_mut().for_each(|seg| {
             seg.sea = classifier.centreline_on_water(seg.a, seg.b);
-        }
+        });
         let sea = corridor_entries.iter().filter(|s| s.sea).count();
         if sea > 0 {
             println!("  {} of {} corridor segments run on mapped water", sea, corridor_entries.len());
@@ -920,17 +1276,22 @@ impl LandClassifier {
         self.land_runs(a, b).iter().map(|(t0, t1)| (t1 - t0) * total).sum()
     }
 
+    /// True if the segment `a`→`b` stays strictly in open water clear of all land,
+    /// detail zones, islets, corridors, and the raster coastal buffer.
+    #[inline]
+    pub fn is_open_water_segment(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        !self.open_water.segment_hits(a, b)
+    }
+
     /// True if the segment `a`→`b` passes near a carved corridor.
     pub fn near_corridor(&self, a: [f64; 2], b: [f64; 2]) -> bool {
-        self.overlaps_corridor_wrapped(a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]))
+        self.corridor_grid.segment_hits(a, b)
     }
 
     /// Length in km of the segment `a`→`b` that lies inside the land polygons,
     /// counting corridor water as land.
     pub fn polygon_land_km(&self, a: [f64; 2], b: [f64; 2]) -> f64 {
-        let (min_lon, max_lon) = (a[0].min(b[0]), a[0].max(b[0]));
-        let (min_lat, max_lat) = (a[1].min(b[1]), a[1].max(b[1]));
-        if !self.overlaps_land(min_lon, min_lat, max_lon, max_lat) && !self.touches_detail(a, b) {
+        if self.is_open_water_segment(a, b) {
             return 0.0;
         }
         let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
@@ -953,22 +1314,69 @@ impl LandClassifier {
         crate::detail::merge(out)
     }
 
-    fn touches_detail(&self, a: [f64; 2], b: [f64; 2]) -> bool {
-        self.detail.as_ref().is_some_and(|d| {
-            planar_pieces(a, b).iter().any(|(pa, pb, _, _)| d.touches(pa, pb))
-        })
+    fn has_islet_land(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        let Some(detail) = &self.detail else {
+            return false;
+        };
+        planar_pieces(a, b)
+            .iter()
+            .any(|(pa, pb, _, _)| detail.has_islet_land(pa, pb))
+    }
+
+    fn has_simplified_land(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        planar_pieces(a, b)
+            .iter()
+            .any(|(pa, pb, _, _)| self.simplified.has_planar_land(pa, pb))
+    }
+
+    fn has_polygon_land(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        let Some(detail) = &self.detail else {
+            return self.has_simplified_land(a, b);
+        };
+        let pieces = planar_pieces(a, b);
+        let touches_detail = pieces.iter().any(|(pa, pb, _, _)| detail.touches(pa, pb));
+        if !touches_detail {
+            return self.has_simplified_land(a, b) || self.has_islet_land(a, b);
+        }
+        let mut covered = Vec::new();
+        let mut land = Vec::new();
+        for (pa, pb, t0, t1) in pieces.iter() {
+            if detail.runs_into(pa, pb, (t0, t1 - t0), &mut covered, &mut land, true) {
+                return true;
+            }
+        }
+        if covered.is_empty() {
+            return self.has_simplified_land(a, b) || self.has_islet_land(a, b);
+        }
+        if covered.len() == 1 && covered[0].0 <= 1e-12 && covered[0].1 >= 1.0 - 1e-12 {
+            return false;
+        }
+        let mut cursor = 0.0;
+        for &(c0, c1) in &covered {
+            if c0 > cursor + 1e-12 {
+                let ga = lerp(a, b, cursor);
+                let gb = lerp(a, b, c0);
+                if self.has_simplified_land(ga, gb) || self.has_islet_land(ga, gb) {
+                    return true;
+                }
+            }
+            cursor = cursor.max(c1);
+        }
+        if cursor < 1.0 - 1e-12 {
+            let ga = lerp(a, b, cursor);
+            let gb = b;
+            if self.has_simplified_land(ga, gb) || self.has_islet_land(ga, gb) {
+                return true;
+            }
+        }
+        false
     }
 
     fn runs(&self, a: [f64; 2], b: [f64; 2], width: Width) -> Vec<(f64, f64)> {
-        let (min_lon, max_lon) = (a[0].min(b[0]), a[0].max(b[0]));
-        let (min_lat, max_lat) = (a[1].min(b[1]), a[1].max(b[1]));
-        let near_corridor = self.overlaps_corridor_wrapped(min_lon, min_lat, max_lon, max_lat);
-        if !near_corridor
-            && !self.overlaps_land(min_lon, min_lat, max_lon, max_lat)
-            && !self.touches_detail(a, b)
-        {
-            return self.islet_runs(a, b);
+        if self.is_open_water_segment(a, b) {
+            return Vec::new();
         }
+        let near_corridor = self.corridor_grid.segment_hits(a, b);
         let mut runs = self.polygon_runs(a, b);
         if near_corridor && !runs.is_empty() {
             runs = self.subtract_corridors(a, b, &runs, width);
@@ -983,36 +1391,26 @@ impl LandClassifier {
         let pieces = planar_pieces(a, b);
         let mut covered = Vec::new();
         let mut land = Vec::new();
-        if pieces.1.is_none() {
-            let (pa, pb, _, _) = pieces.0;
-            let (c, l) = detail.runs(pa, pb);
-            if c.len() == 1 && c[0].0 <= 1e-12 && c[0].1 >= 1.0 - 1e-12 {
-                return l;
+        for (pa, pb, t0, t1) in pieces.iter() {
+            detail.runs_into(pa, pb, (t0, t1 - t0), &mut covered, &mut land, false);
+        }
+        if covered.len() == 1 && covered[0].0 <= 1e-12 && covered[0].1 >= 1.0 - 1e-12 {
+            return land;
+        }
+        if covered.is_empty() {
+            let mut simplified = self.simplified_runs(a, b);
+            let islets = self.islet_runs(a, b);
+            if !islets.is_empty() {
+                simplified.extend(islets);
+                simplified = crate::detail::merge(simplified);
             }
-            covered = c;
-            land = l;
-        } else {
-            for (pa, pb, t0, t1) in pieces.iter() {
-                let (c, l) = detail.runs(pa, pb);
-                let map = |(u0, u1): (f64, f64)| (t0 + u0 * (t1 - t0), t0 + u1 * (t1 - t0));
-                covered.extend(c.into_iter().map(map));
-                land.extend(l.into_iter().map(map));
-            }
-            if !covered.is_empty() {
-                covered = crate::detail::merge(covered);
-                if covered.len() == 1 && covered[0].0 <= 1e-12 && covered[0].1 >= 1.0 - 1e-12 {
-                    return crate::detail::merge(land);
-                }
-            }
+            return simplified;
         }
         let mut simplified = self.simplified_runs(a, b);
         let islets = self.islet_runs(a, b);
         if !islets.is_empty() {
             simplified.extend(islets);
             simplified = crate::detail::merge(simplified);
-        }
-        if covered.is_empty() {
-            return simplified;
         }
         land.extend(outside(&simplified, &covered));
         crate::detail::merge(land)
@@ -1028,7 +1426,7 @@ impl LandClassifier {
 
     /// True when the straight segment `a`→`b` touches no land at all.
     pub fn segment_clear(&self, a: [f64; 2], b: [f64; 2]) -> bool {
-        self.land_runs(a, b).is_empty()
+        self.drawn_segment_clear(a, b, false, false, 0.0)
     }
 
     /// True when the segment `a`→`b`, a line that will be drawn as it is, is
@@ -1046,7 +1444,136 @@ impl LandClassifier {
         b_berth: bool,
         berth_km: f64,
     ) -> bool {
-        berths_only(&self.runs(a, b, Width::Drawn), a, b, a_berth, b_berth, berth_km)
+        if self.is_open_water_segment(a, b) {
+            return true;
+        }
+        let near_corridor = self.corridor_grid.segment_hits(a, b);
+        if !a_berth && !b_berth && !near_corridor {
+            return !self.has_polygon_land(a, b);
+        }
+        let runs = self.polygon_runs(a, b);
+        if runs.is_empty() {
+            return true;
+        }
+        if !near_corridor {
+            return berths_only(&runs, a, b, a_berth, b_berth, berth_km);
+        }
+        self.corridor_subtracted_berths_only(a, b, &runs, Width::Drawn, (a_berth, b_berth, berth_km))
+    }
+
+    fn collect_corridor_segs(&self, a: [f64; 2], b: [f64; 2], width: Width) -> Vec<&CorridorSeg> {
+        let mut segs = Vec::new();
+        for (pa, pb, _, _) in planar_pieces(a, b).iter() {
+            let env = AABB::from_corners(
+                [pa[0].min(pb[0]), pa[1].min(pb[1])],
+                [pa[0].max(pb[0]), pa[1].max(pb[1])],
+            );
+            for seg in self.corridor_segs.locate_in_envelope_intersecting(&env) {
+                if seg.sea && width != Width::Carved {
+                    continue;
+                }
+                segs.push(seg);
+            }
+        }
+        segs
+    }
+
+    fn point_in_segs(segs: &[&CorridorSeg], lon: f64, lat: f64, width: Width) -> bool {
+        let k = lat.to_radians().cos().abs().max(0.05);
+        for seg in segs {
+            if lon < seg.min_lon || lon > seg.max_lon || lat < seg.min_lat || lat > seg.max_lat {
+                continue;
+            }
+            let (px, py) = ((lon - seg.a[0]) * k, lat - seg.a[1]);
+            let (dx, dy) = ((seg.b[0] - seg.a[0]) * k, seg.b[1] - seg.a[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 == 0.0 { 0.0 } else { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) };
+            let (qx, qy) = (px - t * dx, py - t * dy);
+            let hw = match width {
+                Width::Carved | Width::Decree => seg.half_width_deg_lat,
+                Width::Drawn => seg.declared_half_width_deg_lat.min(DRAWN_KM / 111.0),
+            };
+            if qx * qx + qy * qy <= hw * hw {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn corridor_subtracted_berths_only(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        runs: &[(f64, f64)],
+        width: Width,
+        berth: (bool, bool, f64),
+    ) -> bool {
+        let (a_berth, b_berth, berth_km) = berth;
+        const STEP_KM: f64 = 0.025;
+        let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
+        let berth_t = if total > 0.0 { berth_km / total } else { 1.0 };
+        let total = total.max(1e-9);
+        let ok_run = |s: f64, e: f64| {
+            (a_berth && s <= 0.0 && e <= berth_t) || (b_berth && e >= 1.0 && s >= 1.0 - berth_t)
+        };
+        for &(t0, t1) in runs {
+            let p0 = lerp(a, b, t0);
+            let p1 = lerp(a, b, t1);
+            let Some((h0, h1)) = self.corridor_grid.hit_t_range(p0, p1) else {
+                if !ok_run(t0, t1) {
+                    return false;
+                }
+                continue;
+            };
+            let span = t1 - t0;
+            let tc0 = t0 + h0 * span;
+            let tc1 = t0 + h1 * span;
+            if tc0 > t0 && !ok_run(t0, tc0) {
+                return false;
+            }
+            if tc1 < t1 && !ok_run(tc1, t1) {
+                return false;
+            }
+            let segs = self.collect_corridor_segs(lerp(a, b, tc0), lerp(a, b, tc1), width);
+            if segs.is_empty() {
+                if !ok_run(t0, t1) {
+                    return false;
+                }
+                continue;
+            }
+            let n = ((span * total / STEP_KM).ceil() as usize).max(1);
+            let i0 = ((h0 * n as f64).floor() as usize).min(n);
+            let i1 = ((h1 * n as f64).ceil() as usize).min(n);
+            let mut open: Option<f64> = if i0 > 0 { Some(t0) } else { None };
+            for i in i0..=i1 {
+                let t = t0 + span * i as f64 / n as f64;
+                let p = lerp(a, b, t);
+                let land = !Self::point_in_segs(&segs, wrap_lon(p[0]), p[1], width);
+                match (land, open) {
+                    (true, None) => {
+                        if !((a_berth && t <= 0.0) || (b_berth && t >= 1.0 - berth_t)) {
+                            return false;
+                        }
+                        open = Some(t);
+                    }
+                    (false, Some(s)) => {
+                        if !ok_run(s, t) {
+                            return false;
+                        }
+                        open = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = open {
+                if !ok_run(s, t1) {
+                    return false;
+                }
+            } else if i1 < n && !ok_run(t0 + span * i1 as f64 / n as f64, t1) {
+                return false;
+            }
+        }
+        true
     }
 
     fn subtract_corridors(&self, a: [f64; 2], b: [f64; 2], runs: &[(f64, f64)], width: Width) -> Vec<(f64, f64)> {
@@ -1054,12 +1581,28 @@ impl LandClassifier {
         let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]).max(1e-9);
         let mut out = Vec::new();
         for &(t0, t1) in runs {
-            let n = (((t1 - t0) * total / STEP_KM).ceil() as usize).max(1);
-            let mut open: Option<f64> = None;
-            for i in 0..=n {
-                let t = t0 + (t1 - t0) * i as f64 / n as f64;
+            let p0 = lerp(a, b, t0);
+            let p1 = lerp(a, b, t1);
+            let Some((h0, h1)) = self.corridor_grid.hit_t_range(p0, p1) else {
+                out.push((t0, t1));
+                continue;
+            };
+            let span = t1 - t0;
+            let tc0 = t0 + h0 * span;
+            let tc1 = t0 + h1 * span;
+            let segs = self.collect_corridor_segs(lerp(a, b, tc0), lerp(a, b, tc1), width);
+            if segs.is_empty() {
+                out.push((t0, t1));
+                continue;
+            }
+            let n = ((span * total / STEP_KM).ceil() as usize).max(1);
+            let i0 = ((h0 * n as f64).floor() as usize).min(n);
+            let i1 = ((h1 * n as f64).ceil() as usize).min(n);
+            let mut open: Option<f64> = if i0 > 0 { Some(t0) } else { None };
+            for i in i0..=i1 {
+                let t = t0 + span * i as f64 / n as f64;
                 let p = lerp(a, b, t);
-                let land = !self.in_corridor_width(wrap_lon(p[0]), p[1], width);
+                let land = !Self::point_in_segs(&segs, wrap_lon(p[0]), p[1], width);
                 match (land, open) {
                     (true, None) => open = Some(t),
                     (false, Some(s)) => {
@@ -1071,16 +1614,11 @@ impl LandClassifier {
             }
             if let Some(s) = open {
                 out.push((s, t1));
+            } else if i1 < n {
+                out.push((t0 + span * i1 as f64 / n as f64, t1));
             }
         }
         out
-    }
-
-    fn overlaps_corridor_wrapped(&self, min_lon: f64, min_lat: f64, max_lon: f64, max_lat: f64) -> bool {
-        let shift = ((min_lon + 180.0) / 360.0).floor() * 360.0;
-        let (min_lon, max_lon) = (min_lon - shift, max_lon - shift);
-        self.overlaps_corridor(min_lon, min_lat, max_lon.min(180.0), max_lat)
-            || (max_lon > 180.0 && self.overlaps_corridor(-180.0, min_lat, max_lon - 360.0, max_lat))
     }
 
     /// True if a *small* (island-scale) land ring intersects the cell — i.e. a

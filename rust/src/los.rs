@@ -20,15 +20,24 @@ pub fn simplify(
     let mut current = 0;
     let n = path.len();
     let corridor_land = corridor_land_prefix(path, classifier);
+    let mut lane_prefix = Vec::with_capacity(n + 1);
+    lane_prefix.push(0u32);
+    for &lane in on_lane {
+        lane_prefix.push(lane_prefix.last().copied().unwrap_or(0) + u32::from(lane));
+    }
 
     while current < n - 1 {
         let mut best = current + 1;
 
         for j in (current + 2)..n {
+            if lane_prefix[j] > lane_prefix[current + 1]
+                && !keeps_to_lanes(&path[current..=j], &on_lane[current..=j])
+            {
+                break;
+            }
             let replaced = corridor_land[j] - corridor_land[current];
             if can_skip(&path[current], &path[j], classifier, current == 0, j == n - 1)
                 && !adds_corridor_land(classifier, path[current], path[j], replaced)
-                && keeps_to_lanes(&path[current..=j], &on_lane[current..=j])
             {
                 best = j;
             } else {
@@ -96,6 +105,9 @@ pub fn can_skip(
     from_berth: bool,
     to_berth: bool,
 ) -> bool {
+    if classifier.is_open_water_segment(*from, *to) {
+        return true;
+    }
     raster_clear(from, to, classifier)
         && classifier.drawn_segment_clear(*from, *to, from_berth, to_berth, BERTH_KM)
 }
