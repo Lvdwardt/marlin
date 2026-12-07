@@ -45,6 +45,7 @@ jobs:
               - 'rust/src/generate.rs'
               - 'rust/src/graph_builder.rs'
               - 'rust/src/land.rs'
+              - 'rust/src/detail.rs'
               - 'rust/src/canals.rs'
               - 'data/waterways*.geojson'
               - 'rust/tests/fixtures/ports.json'
@@ -101,7 +102,9 @@ jobs:
             --repo ${{ github.repository }} \
             --pattern "sea-graph.json.gz" \
             --pattern "osm_land_simplified.geojson.json.gz" \
+            --pattern "land-detail.bin.gz" \
             --dir data
+          gunzip data/land-detail.bin.gz
           gunzip data/sea-graph.json.gz
           mv data/sea-graph.json data/graph/sea-graph.json
           gunzip data/osm_land_simplified.geojson.json.gz

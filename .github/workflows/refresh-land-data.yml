@@ -44,6 +44,14 @@ jobs:
           rm -rf /tmp/land /tmp/land.zip
           echo "Land data: $(du -sh osm_land_simplified.geojson.json | cut -f1)"
 
+      - name: Download full-detail split land polygons
+        run: |
+          curl -L \
+            --retry 6 --retry-delay 20 --retry-all-errors --retry-connrefused \
+            --connect-timeout 60 --max-time 2400 \
+            "https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip" \
+            -o land-polygons-split-4326.zip
+
       - name: Compress
         run: |
           gzip -kf osm_land_simplified.geojson.json
@@ -59,5 +67,5 @@ jobs:
               --title "Routing Graph ($TAG)" \
               --notes "Pre-generated sea routing graph + cached land data. Used by the Docker build." \
               --latest=false
-          gh release upload "$TAG" osm_land_simplified.geojson.json.gz --clobber
+          gh release upload "$TAG" osm_land_simplified.geojson.json.gz land-polygons-split-4326.zip --clobber
           echo "✅ Land data uploaded to release: $TAG"
