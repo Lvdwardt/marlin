@@ -16,5 +16,5 @@ node_modules/
 *.raster
 
 # Downloaded inputs for scripts/build-waterways.py and scripts/trace-corridor.py
-data/.cache/
+data/.cache
 __pycache__/
