@@ -6,6 +6,8 @@ use std::time::Instant;
 #[allow(dead_code)]
 pub struct RouteResult {
     pub path: Vec<[f64; 2]>,
+    /// Per point of `path`: true for a node of an AIS lane.
+    pub on_lane: Vec<bool>,
     pub distance_km: f64,
     pub nodes_explored: usize,
     pub time_ms: f64,
@@ -83,6 +85,7 @@ impl Router {
             }
             unwrap_lons(&mut path);
             return Some(RouteResult {
+                on_lane: vec![false; path.len()],
                 path,
                 distance_km: haversine_km(from_lon, from_lat, to_lon, to_lat),
                 nodes_explored: 0,
@@ -100,7 +103,7 @@ impl Router {
 
         let mut open = BinaryHeap::<AStarNode>::new();
         open.push(AStarNode {
-            f: haversine_km(graph.lon(start), graph.lat(start), end_lon, end_lat),
+            f: HEURISTIC_SCALE * haversine_km(graph.lon(start), graph.lat(start), end_lon, end_lat),
             node: start as u32,
         });
 
@@ -113,14 +116,17 @@ impl Router {
             if cur == end {
                 // Reconstruct path
                 let mut path = Vec::new();
+                let mut on_lane = Vec::new();
                 let mut id = end;
                 loop {
                     path.push([graph.lon(id), graph.lat(id)]);
+                    on_lane.push(graph.depth(id) == crate::graph_builder::LANE_DEPTH);
                     let cf = self.entries[id].came_from;
                     if cf == u32::MAX { break; }
                     id = cf as usize;
                 }
                 path.reverse();
+                on_lane.reverse();
                 // The path begins/ends at the snapped graph nodes, not the real
                 // ports. For well-connected coastal ports the snapped node sits
                 // metres offshore so nobody noticed; for isolated ports (small
@@ -128,12 +134,14 @@ impl Router {
                 // the line nowhere near the pin. Stitch the true port coordinates
                 // onto the ends when the connector stays in open water.
                 let connector_km = stitch_endpoints(
-                    &mut path, classifier,
+                    &mut path, &mut on_lane, classifier,
                     from_lon, from_lat, to_lon, to_lat,
                 );
                 unwrap_lons(&mut path);
+                let kept = douglas_peucker(&path, &on_lane, 0.01, classifier);
                 return Some(RouteResult {
-                    path: douglas_peucker(&path, 0.01, classifier),
+                    path: kept.iter().map(|&i| path[i]).collect(),
+                    on_lane: kept.iter().map(|&i| on_lane[i]).collect(),
                     distance_km: self.entries[end].g_score + connector_km,
                     nodes_explored,
                     time_ms: t0.elapsed().as_secs_f64() * 1000.0,
@@ -164,7 +172,7 @@ impl Router {
                 if tentative_g < nb.g_score {
                     nb.g_score = tentative_g;
                     nb.came_from = cur as u32;
-                    let h = haversine_km(graph.lon(neighbor), graph.lat(neighbor), end_lon, end_lat);
+                    let h = HEURISTIC_SCALE * haversine_km(graph.lon(neighbor), graph.lat(neighbor), end_lon, end_lat);
                     open.push(AStarNode { f: tentative_g + h, node: neighbor as u32 });
                 }
             }
@@ -196,6 +204,15 @@ pub const BERTH_KM: f64 = 1.0;
 /// Each km of quay a port connector crosses costs this many km of sailing, so
 /// the route leaves the berth the short way to the water.
 pub const QUAY_COST: f64 = 10.0;
+
+/// What a km between two AIS lane nodes costs, against 1 for a km anywhere
+/// else. A lane can pull a route this much longer than the shortest water.
+pub const LANE_COST: f32 = 0.7;
+
+/// The cheapest a km of graph edge can cost is along a lane. Scaling the
+/// distance-to-go by it keeps the A* estimate from overshooting, so a lane
+/// that bends away from the target is still found.
+const HEURISTIC_SCALE: f64 = LANE_COST as f64;
 
 /// How many candidate nodes to consider when snapping a port to the graph.
 const SNAP_CANDIDATES: usize = 16;
@@ -242,6 +259,7 @@ pub fn snap_to_water(
 /// leaving the snapped node as the endpoint.
 fn stitch_endpoints(
     path: &mut Vec<[f64; 2]>,
+    on_lane: &mut Vec<bool>,
     classifier: &LandClassifier,
     from_lon: f64, from_lat: f64,
     to_lon: f64, to_lat: f64,
@@ -253,6 +271,7 @@ fn stitch_endpoints(
         if !same_point(p, first) && connector_clear(classifier, first, p) {
             extra += haversine_km(p[0], p[1], first[0], first[1]);
             path.insert(0, p);
+            on_lane.insert(0, false);
         }
     }
 
@@ -261,6 +280,7 @@ fn stitch_endpoints(
         if !same_point(p, last) && connector_clear(classifier, last, p) {
             extra += haversine_km(last[0], last[1], p[0], p[1]);
             path.push(p);
+            on_lane.push(false);
         }
     }
 
@@ -299,9 +319,12 @@ pub const COASTAL_THRESHOLD: f32 = 0.9;
 
 /// Quadratic coastal penalty: open water and wide coastal cells cost their
 /// length, the tightest cells near land cost up to `coastal_penalty` times it.
+/// An edge between two lane nodes, depth ratio 0, costs `LANE_COST` times it.
 #[inline]
 fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 {
-    if depth_ratio <= COASTAL_THRESHOLD {
+    if depth_ratio == 0.0 {
+        base_weight * LANE_COST
+    } else if depth_ratio <= COASTAL_THRESHOLD {
         base_weight
     } else {
         let t = (depth_ratio - COASTAL_THRESHOLD) / (1.0 - COASTAL_THRESHOLD);
@@ -329,10 +352,12 @@ impl Ord for AStarNode {
 
 /// Douglas-Peucker simplification that never drops a point when the chord
 /// replacing it would cross land. The path's two ends are port pins, so the
-/// chords touching them get the berth allowance.
-fn douglas_peucker(points: &[[f64; 2]], tolerance: f64, classifier: &LandClassifier) -> Vec<[f64; 2]> {
+/// chords touching them get the berth allowance. A lane node is dropped only
+/// within `los::LANE_KEEP_KM` of the chord. Returns the indices kept.
+fn douglas_peucker(points: &[[f64; 2]], on_lane: &[bool], tolerance: f64, classifier: &LandClassifier) -> Vec<usize> {
+    let lane_tolerance = crate::los::LANE_KEEP_KM / 111.0;
     let n = points.len();
-    if n <= 2 { return points.to_vec(); }
+    if n <= 2 { return (0..n).collect(); }
 
     let mut keep = vec![false; n];
     keep[0] = true;
@@ -345,10 +370,10 @@ fn douglas_peucker(points: &[[f64; 2]], tolerance: f64, classifier: &LandClassif
         let (s, e) = (points[si], points[ei]);
         let (mut max_d, mut max_i) = (0.0_f64, si);
         for i in (si + 1)..ei {
-            let d = perp_dist(&points[i], &s, &e);
+            let d = perp_dist(&points[i], &s, &e) / if on_lane[i] { lane_tolerance } else { tolerance };
             if d > max_d { max_d = d; max_i = i; }
         }
-        let split = max_d > tolerance
+        let split = max_d > 1.0
             || !classifier.drawn_segment_clear(s, e, si == 0, ei == n - 1, BERTH_KM)
             || crate::los::adds_corridor_land(classifier, s, e, corridor_land[ei] - corridor_land[si]);
         if split {
@@ -359,7 +384,7 @@ fn douglas_peucker(points: &[[f64; 2]], tolerance: f64, classifier: &LandClassif
         }
     }
 
-    points.iter().enumerate().filter(|(i, _)| keep[*i]).map(|(_, p)| *p).collect()
+    (0..n).filter(|&i| keep[i]).collect()
 }
 
 #[inline]
@@ -381,7 +406,8 @@ mod tests {
 
     #[test]
     fn coastal_penalty_only_applies_to_the_tightest_cells() {
-        assert_eq!(edge_weight(10.0, 0.0, 8.0), 10.0);
+        assert_eq!(edge_weight(10.0, 0.0, 8.0), 10.0 * LANE_COST);
+        assert_eq!(edge_weight(10.0, 0.01, 8.0), 10.0);
         assert_eq!(edge_weight(10.0, COASTAL_THRESHOLD, 8.0), 10.0);
         assert!((edge_weight(10.0, 1.0, 8.0) - 80.0).abs() < 1e-4);
         let mid = edge_weight(10.0, (COASTAL_THRESHOLD + 1.0) / 2.0, 8.0);
@@ -451,11 +477,13 @@ mod tests {
     fn douglas_peucker_keeps_a_point_whose_chord_would_cross_land() {
         let classifier = thin_island();
         let around_the_tip = [[9.99, 10.497], [10.001, 10.503], [10.012, 10.497]];
-        let simplified = douglas_peucker(&around_the_tip, 0.01, &classifier);
+        let simplified = douglas_peucker(&around_the_tip, &[false; 3], 0.01, &classifier);
         assert_eq!(simplified.len(), 3, "the chord cuts the island, so the tip point stays");
 
         let open_water = [[9.99, 10.597], [10.001, 10.603], [10.012, 10.597]];
-        assert_eq!(douglas_peucker(&open_water, 0.01, &classifier).len(), 2);
+        assert_eq!(douglas_peucker(&open_water, &[false; 3], 0.01, &classifier).len(), 2);
+        assert_eq!(douglas_peucker(&open_water, &[false, true, false], 0.01, &classifier).len(), 3,
+            "a lane node 0.6km off the chord stays");
     }
 
     #[test]

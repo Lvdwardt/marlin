@@ -10,6 +10,7 @@ mod audit;
 mod waterways;
 mod channels;
 mod detail;
+mod lanes;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -42,7 +43,7 @@ async fn main() {
             println!("      --write-baseline                       Freeze the result as the regression baseline");
             println!("  marlin find-channels [data-dir]      Search exact geometry for channels to unreachable ports");
             println!("  marlin warm [data-dir]              Build the land raster cache ahead of serving");
-            println!("  marlin build-detail <land_polygons.shp> [data-dir] [--port-km 20] [--corridor-km 5]");
+            println!("  marlin build-detail <land_polygons.shp> [data-dir] [--port-km 20] [--corridor-km 5] [--lane-km 2] [--islet-clear-km 0.1]");
             println!("      Write full-detail land near ports and corridors to <data-dir>/land-detail.bin");
             println!();
             println!("Defaults: depth=16, data-dir=../data");
@@ -68,28 +69,39 @@ fn run_build_detail(args: &[String]) {
         .collect();
     let shp = positional.first().copied().expect("usage: marlin build-detail <land_polygons.shp> [data-dir]");
     let data_dir = positional.get(1).copied().unwrap_or("../data");
-    let (port_km, way_km) = (flag("--port-km", 20.0), flag("--corridor-km", 5.0));
+    let (port_km, way_km, lane_km) = (flag("--port-km", 20.0), flag("--corridor-km", 5.0), flag("--lane-km", 2.0));
+    let islet_km = flag("--islet-clear-km", 0.1);
 
-    let ports: Vec<[f64; 2]> = audit::load_ports(&find_ports_fixture().expect("ports fixture"))
+    let disks: Vec<([f64; 2], f64)> = audit::load_ports(&find_ports_fixture().expect("ports fixture"))
         .expect("ports fixture")
         .iter()
-        .map(|p| [p.lon, p.lat])
+        .map(|p| ([p.lon, p.lat], port_km))
         .collect();
-    let mut lines: Vec<Vec<[f64; 2]>> = waterways::load(&format!("{}/waterways.geojson", data_dir))
+    let simplified = land::LandClassifier::load(&land_path(data_dir))
+        .expect("simplified land");
+    let islets = detail::missing_islets(shp, detail::ISLET_MAX_DEG, islet_km, |lon, lat| simplified.in_simplified(lon, lat))
+        .expect("islets");
+    println!("{} islets missing from the simplified land", islets.len());
+    let mut lines: Vec<(Vec<[f64; 2]>, f64)> = waterways::load(&format!("{}/waterways.geojson", data_dir))
         .unwrap_or_default()
         .into_iter()
-        .map(|w| w.points)
+        .map(|w| (w.points, way_km))
         .collect();
-    lines.extend(canals::CANALS.iter().map(|c| c.waypoints.to_vec()));
+    lines.extend(canals::CANALS.iter().map(|c| (c.waypoints.to_vec(), way_km)));
+    let lanes = lanes::load(&format!("{}/{}", data_dir, lanes::LANES_FILE), graph_builder::LANE_MIN_PASSAGES)
+        .expect("AIS lanes");
+    println!("{} AIS lanes get {}km of full detail each side", lanes.len(), lane_km);
+    lines.extend(lanes.into_iter().map(|l| (l, lane_km)));
 
     let t0 = Instant::now();
     let out = format!("{}/{}", data_dir, land::DETAIL_FILE);
-    let stats = detail::DetailLand::build(shp, &ports, &lines, port_km, way_km, &out)
+    let stats = detail::DetailLand::build(shp, &disks, &lines, &islets, &out)
         .expect("build detail land");
     println!(
-        "{} cells, {} segments, {:.1}MB -> {} in {:.0}s",
+        "{} cells, {} segments, {} islets, {:.1}MB -> {} in {:.0}s",
         stats.cells,
         stats.segments,
+        stats.islets,
         stats.bytes as f64 / 1_048_576.0,
         out,
         t0.elapsed().as_secs_f64()
@@ -343,7 +355,10 @@ async fn run_generate(args: &[String]) {
         ),
     };
     println!("  {} ports to inject from {}", ports.len(), ports_path.unwrap());
-    let graph_output = graph_builder::build_graph(&leaves, &classifier, &ports);
+    let lanes_path = format!("{}/{}", data_dir, lanes::LANES_FILE);
+    let lanes = lanes::load(&lanes_path, graph_builder::LANE_MIN_PASSAGES).expect("Failed to load AIS lanes");
+    println!("  {} AIS lanes from {}", lanes.len(), lanes_path);
+    let graph_output = graph_builder::build_graph(&leaves, &classifier, &ports, &lanes);
 
     // Save
     println!("\nStep 5: Saving graph...");

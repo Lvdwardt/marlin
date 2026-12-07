@@ -25,11 +25,13 @@ The server will automatically use the OSM file if present, falling back to Natur
 **Full-detail coastline near ports.** The simplified polygons fill dock basins
 and drop moles and islets. `build-detail` cuts the full-detail
 `land-polygons-split-4326` shapefile down to cells within 20km of a port in
-`rust/tests/fixtures/ports.json` and 5km of a corridor or canal, and writes
-`data/land-detail.bin` (about 170MB). When that file sits next to the land file,
-every exact land test answers from it inside those cells; the raster and
-everything outside them stay on the simplified set. Rebuild it after the port
-fixture or the corridors change.
+`rust/tests/fixtures/ports.json`, 5km of a corridor or canal and 2km of an AIS
+lane. Outside those cells it keeps the convex hull of every islet under 0.05°
+that the simplified set drops and that lies more than 0.1km off it. It writes
+`data/land-detail.bin` (about 235MB). When that file sits next to the land file,
+every exact land test answers from it inside those cells and adds the islets
+everywhere else; the raster stays on the simplified set. Rebuild it after the
+port fixture, the corridors or the lanes change.
 
 ```bash
 curl -L https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip -o /tmp/split.zip
@@ -176,6 +178,41 @@ raise its own limit with a `landOkKm` property. The same check runs in CI as
 `scripts/test_waterways.py`. Never edit `waterways.geojson` by hand; it is
 overwritten. Changing it invalidates the cached raster automatically, and a
 push to main that touches `data/` regenerates the graph.
+
+## AIS shipping lanes
+
+The shortest water path is often not the one ships take: inside passage
+fjords, Bahamas banks, harbour approaches. `data/ais-lanes.geojson.gz` holds
+the lanes cruise ships actually sail, built from Global Fishing Watch AIS
+fixes of about 200 cruise ships by `scripts/ais_lanes.py`:
+
+```bash
+uv run scripts/ais_lanes.py all --gfw ~/Developer/cruisello-gfw/raw
+# or from a CSV of imo,unix_seconds,lon,lat,speed_kn rows
+uv run scripts/ais_lanes.py all --csv ais_track_days.csv
+```
+
+It grids fixes at 0.004°, counts passages and distinct hulls per cell, keeps
+the ridge of each traffic band and traces it into LineStrings. Each lane keeps
+its `passages` and `hulls`. Work files land in `data/.cache/ais`.
+
+The graph builder keeps lanes with at least 10 passages, and only where land
+lies within about 25km. Open sea stays on great circles. Lane nodes sit 1km
+apart, each segment passes the exact land test, and each node links to clear
+cells within 2km. Graph edges within 1km of a lane cost 0.8 of their length,
+and lane edges cost 0.7 at query time (`LANE_COST`), so a route follows a lane
+where one exists. Line-of-sight and Douglas-Peucker may only drop a lane node
+when the new chord stays within 0.3km of it. `build-detail` gives every lane
+2km of full-detail land on each side.
+
+`scripts/check_ais.py` scores routes against the traffic grid: the share of
+the line more than 2km from any cell two hulls used, and the worst deviation.
+A pair passes at 5km or less. With `--ais-ref` it also compares the length
+against a reference router.
+
+```bash
+uv run scripts/check_ais.py http://localhost:3001 --pairs rust/tests/fixtures/ais-pairs.json
+```
 
 ## Testing
 
