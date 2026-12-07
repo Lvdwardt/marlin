@@ -15,6 +15,7 @@ mod bench;
 mod landmarks;
 mod radix_heap;
 mod leg_cache;
+mod node_index;
 
 use std::sync::Arc;
 use std::time::Instant;
