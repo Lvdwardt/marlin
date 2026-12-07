@@ -18,6 +18,8 @@ const COLS: i64 = 360 * 32;
 const ROWS: i64 = 180 * 32;
 const SCALE: f64 = 1e7;
 const MAGIC: u64 = 0x3154_4544_4C52_414D;
+/// A stretch of a segment as `(t0, t1)` fractions of the way along it.
+pub type Run = (f64, f64);
 const VERSION: u32 = 1;
 
 pub struct DetailLand {
@@ -197,7 +199,7 @@ impl DetailLand {
 
     /// The parts of `a`→`b` inside the detail zone, and the land runs within
     /// them, both as merged `(t0, t1)` fractions of the segment.
-    pub fn runs(&self, a: [f64; 2], b: [f64; 2]) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+    pub fn runs(&self, a: [f64; 2], b: [f64; 2]) -> (Vec<Run>, Vec<Run>) {
         let mut covered = Vec::new();
         let mut land = Vec::new();
         for (c0, c1) in self.coarse_pieces(a, b) {
@@ -382,10 +384,10 @@ fn add_disk(zone: &mut HashSet<u32>, p: [f64; 2], km: f64) {
         while lon <= p[0] + dlon {
             let c = [lon + CELL_DEG / 2.0, lat + CELL_DEG / 2.0];
             let wrapped = (c[0] + 180.0).rem_euclid(360.0) - 180.0;
-            if crate::router::haversine_km(p[0], p[1], c[0], c[1]) <= km + half_diag {
-                if let Some(k) = key_of(wrapped, c[1]) {
-                    zone.insert(k);
-                }
+            if crate::router::haversine_km(p[0], p[1], c[0], c[1]) <= km + half_diag
+                && let Some(k) = key_of(wrapped, c[1])
+            {
+                zone.insert(k);
             }
             lon += CELL_DEG;
         }
