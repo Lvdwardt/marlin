@@ -175,7 +175,7 @@
   {"name":"Gibraltar","country":"GB","lat":36.148,"lon":-5.36623,"snap_km":0.0,"connector_clear":true},
   {"name":"Gijon","country":"ES","lat":43.5573,"lon":-5.6883,"snap_km":0.0,"connector_clear":true},
   {"name":"Gisborne","country":"NZ","lat":-38.6703,"lon":178.03,"snap_km":0.0,"connector_clear":true},
-  {"name":"Glacier Bay","country":"US","lat":59.0,"lon":-137.02,"snap_km":1.04,"connector_clear":true},
+  {"name":"Glacier Bay","country":"US","lat":59.035,"lon":-137.03,"snap_km":0.0,"connector_clear":true},
   {"name":"Golfo Aranci","country":"IT","lat":40.9943,"lon":9.6236,"snap_km":0.0,"connector_clear":true},
   {"name":"Gothenburg","country":"SE","lat":57.6937,"lon":11.8179,"snap_km":0.0,"connector_clear":true},
   {"name":"Grand Cayman Island","country":"KY","lat":19.2953,"lon":-81.3841,"snap_km":0.0,"connector_clear":true},
