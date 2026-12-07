@@ -1,5 +1,6 @@
 # Land data files (see README for download instructions)
 data/*.geojson.json
+data/land-detail.bin
 
 # Generated graph (regenerated from land data at build time)
 data/graph/
@@ -15,5 +16,5 @@ node_modules/
 *.raster
 
 # Downloaded inputs for scripts/build-waterways.py and scripts/trace-corridor.py
-data/.cache/
+data/.cache
 __pycache__/

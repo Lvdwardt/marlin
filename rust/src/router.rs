@@ -12,51 +12,50 @@ pub struct RouteResult {
 }
 
 /// Per-node scratch entry. Keyed by epoch so the whole array can be
-/// "cleared" in O(1) by just incrementing `Router::generation`.
+/// "cleared" in O(1) by just incrementing `Router::generation`. The low bit of
+/// `tag` is the closed flag, the rest is the generation that last wrote it,
+/// which keeps an entry at 16 bytes.
 struct Entry {
-    /// Which generation last wrote this entry. If != Router::generation, treat as fresh.
-    epoch: u32,
-    g_score: f64,
+    tag: u32,
     came_from: u32,
-    closed: bool,
+    g_score: f64,
 }
 
-/// Reusable A* scratch space. Allocated once at startup, reused every request.
-/// Resetting between requests costs O(1) — no memset, no allocation.
+/// Reusable A* scratch space. Allocated once per concurrent search, reused
+/// every request. Resetting between requests costs O(1).
 pub struct Router {
     entries: Vec<Entry>,
     generation: u32,
 }
 
+const MAX_GENERATION: u32 = u32::MAX >> 1;
+
 impl Router {
     pub fn new(node_count: usize) -> Self {
         let entries = (0..node_count)
-            .map(|_| Entry { epoch: 0, g_score: f64::INFINITY, came_from: u32::MAX, closed: false })
+            .map(|_| Entry { tag: 0, came_from: u32::MAX, g_score: f64::INFINITY })
             .collect();
         Router { entries, generation: 1 }
     }
 
-    /// O(1) reset: bump generation. On the rare u32 wraparound, do a real clear.
     #[inline]
     fn reset(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
+        self.generation += 1;
+        if self.generation > MAX_GENERATION {
             self.generation = 1;
             for e in &mut self.entries {
-                e.epoch = 0;
+                e.tag = 0;
             }
         }
     }
 
-    /// Get a mutable entry, lazily initializing if stale.
     #[inline]
     fn get(&mut self, idx: usize) -> &mut Entry {
         let e = &mut self.entries[idx];
-        if e.epoch != self.generation {
-            e.epoch = self.generation;
+        if e.tag >> 1 != self.generation {
+            e.tag = self.generation << 1;
             e.g_score = f64::INFINITY;
             e.came_from = u32::MAX;
-            e.closed = false;
         }
         e
     }
@@ -134,7 +133,7 @@ impl Router {
                 );
                 unwrap_lons(&mut path);
                 return Some(RouteResult {
-                    path: douglas_peucker(&path, 0.01),
+                    path: douglas_peucker(&path, 0.01, classifier),
                     distance_km: self.entries[end].g_score + connector_km,
                     nodes_explored,
                     time_ms: t0.elapsed().as_secs_f64() * 1000.0,
@@ -143,8 +142,8 @@ impl Router {
 
             {
                 let e = self.get(cur);
-                if e.closed { continue; }
-                e.closed = true;
+                if e.tag & 1 == 1 { continue; }
+                e.tag |= 1;
             }
 
             nodes_explored += 1;
@@ -156,7 +155,7 @@ impl Router {
             let cur_g = self.entries[cur].g_score;
 
             for (neighbor, base_w, dr) in graph.edges(cur) {
-                if self.get(neighbor).closed { continue; }
+                if self.get(neighbor).tag & 1 == 1 { continue; }
 
                 let w = edge_weight(base_w, dr, coastal_penalty) as f64;
                 let tentative_g = cur_g + w;
@@ -189,13 +188,14 @@ pub fn unwrap_lons(path: &mut [[f64; 2]]) {
     }
 }
 
-/// Distance from the port within which connector land hits are ignored. Ports
-/// sit on the coast, so the raster cell containing the port (and the last few
-/// hundred metres of approach) is often land — without this tolerance no
-/// connector to a coastal port would ever be accepted. Kept small (< the width
-/// of a typical island-tip port) so the connector still can't cut across an
-/// island body to reach a port on its far side.
-const SHORE_TOLERANCE_KM: f64 = 0.6;
+/// How much land a line may cross leaving a port pin: the pin sits on its
+/// quay, so the stretch of land the pin itself is on is allowed up to this
+/// length. Land anywhere after the line first reaches water is not.
+pub const BERTH_KM: f64 = 1.0;
+
+/// Each km of quay a port connector crosses costs this many km of sailing, so
+/// the route leaves the berth the short way to the water.
+pub const QUAY_COST: f64 = 10.0;
 
 /// How many candidate nodes to consider when snapping a port to the graph.
 const SNAP_CANDIDATES: usize = 16;
@@ -220,12 +220,19 @@ pub fn snap_to_water(
     lon: f64, lat: f64,
 ) -> Snap {
     let cands = graph.nearest_k(lon, lat, SNAP_CANDIDATES);
-    for &n in &cands {
-        if connector_clear(classifier, [graph.lon(n), graph.lat(n)], [lon, lat]) {
-            return Snap { node: n, connector_clear: true };
-        }
+    let best = cands
+        .iter()
+        .map(|&n| (n, [graph.lon(n), graph.lat(n)]))
+        .filter(|&(_, node)| connector_clear(classifier, node, [lon, lat]))
+        .map(|(n, node)| {
+            let cost = haversine_km(lon, lat, node[0], node[1]) + QUAY_COST * classifier.land_km([lon, lat], node);
+            (n, cost)
+        })
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    match best {
+        Some((n, _)) => Snap { node: n, connector_clear: true },
+        None => Snap { node: cands.first().copied().unwrap_or(0), connector_clear: false },
     }
-    Snap { node: cands.first().copied().unwrap_or(0), connector_clear: false }
 }
 
 /// Prepend the real origin and append the real destination to a routed path
@@ -265,33 +272,8 @@ fn same_point(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9
 }
 
-/// True if the straight segment from a water node to a port stays in water,
-/// sampled ~every 1km. Land hits within `SHORE_TOLERANCE_KM` of the `port` end
-/// are ignored (the port is coastal); land anywhere else — e.g. an island body
-/// between the node and a port on its far side — rejects the connector.
-/// `water_node` is the offshore graph node, `port` is the true port coordinate.
 fn connector_clear(classifier: &LandClassifier, water_node: [f64; 2], port: [f64; 2]) -> bool {
-    let total = haversine_km(water_node[0], water_node[1], port[0], port[1]);
-    if total < 1e-6 {
-        return true;
-    }
-    let n = (total.ceil() as usize).max(2);
-    for i in 0..=n {
-        let t = i as f64 / n as f64;
-        // Distance of this sample from the port end.
-        let d_from_port = (1.0 - t) * total;
-        if d_from_port <= SHORE_TOLERANCE_KM {
-            continue;
-        }
-        let lon = water_node[0] + t * (port[0] - water_node[0]);
-        let lat = water_node[1] + t * (port[1] - water_node[1]);
-        // Precise polygon test: the coarse raster smears small islands (Bermuda)
-        // and would wrongly reject a clean connector or accept one that grazes.
-        if classifier.is_land_precise(lon, lat) {
-            return false;
-        }
-    }
-    true
+    classifier.drawn_segment_clear(port, water_node, true, false, BERTH_KM)
 }
 
 /// Haversine distance in km. Longitude delta is wrapped to the short way
@@ -311,14 +293,18 @@ pub fn haversine_km(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     r * 2.0 * a.sqrt().asin()
 }
 
-/// Quadratic coastal penalty: open-ocean nodes are cheap, tight coastal cells expensive.
+/// Depth ratio below which an edge costs its plain length. Only the tightest
+/// coastal cells pay the penalty, so routes stop bowing offshore around every cape.
+pub const COASTAL_THRESHOLD: f32 = 0.9;
+
+/// Quadratic coastal penalty: open water and wide coastal cells cost their
+/// length, the tightest cells near land cost up to `coastal_penalty` times it.
 #[inline]
 fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 {
-    let threshold = 0.2_f32;
-    if depth_ratio <= threshold {
+    if depth_ratio <= COASTAL_THRESHOLD {
         base_weight
     } else {
-        let t = (depth_ratio - threshold) / (1.0 - threshold);
+        let t = (depth_ratio - COASTAL_THRESHOLD) / (1.0 - COASTAL_THRESHOLD);
         base_weight * (1.0 + (coastal_penalty - 1.0) * t * t)
     }
 }
@@ -341,14 +327,17 @@ impl Ord for AStarNode {
     }
 }
 
-/// Douglas-Peucker simplification (iterative, avoids stack overflow on long routes).
-fn douglas_peucker(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
+/// Douglas-Peucker simplification that never drops a point when the chord
+/// replacing it would cross land. The path's two ends are port pins, so the
+/// chords touching them get the berth allowance.
+fn douglas_peucker(points: &[[f64; 2]], tolerance: f64, classifier: &LandClassifier) -> Vec<[f64; 2]> {
     let n = points.len();
     if n <= 2 { return points.to_vec(); }
 
     let mut keep = vec![false; n];
     keep[0] = true;
     keep[n - 1] = true;
+    let corridor_land = crate::los::corridor_land_prefix(points, classifier);
 
     let mut stack: Vec<(usize, usize)> = vec![(0, n - 1)];
     while let Some((si, ei)) = stack.pop() {
@@ -359,7 +348,11 @@ fn douglas_peucker(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
             let d = perp_dist(&points[i], &s, &e);
             if d > max_d { max_d = d; max_i = i; }
         }
-        if max_d > tolerance {
+        let split = max_d > tolerance
+            || !classifier.drawn_segment_clear(s, e, si == 0, ei == n - 1, BERTH_KM)
+            || crate::los::adds_corridor_land(classifier, s, e, corridor_land[ei] - corridor_land[si]);
+        if split {
+            if max_i == si { max_i = (si + ei) / 2; }
             keep[max_i] = true;
             stack.push((si, max_i));
             stack.push((max_i, ei));
@@ -376,7 +369,7 @@ fn perp_dist(pt: &[f64; 2], s: &[f64; 2], e: &[f64; 2]) -> f64 {
     if len_sq == 0.0 {
         return ((pt[0] - s[0]).powi(2) + (pt[1] - s[1]).powi(2)).sqrt();
     }
-    let t = ((pt[0] - s[0]) * dx + (pt[1] - s[1]) * dy / len_sq).clamp(0.0, 1.0);
+    let t = (((pt[0] - s[0]) * dx + (pt[1] - s[1]) * dy) / len_sq).clamp(0.0, 1.0);
     let (px, py) = (s[0] + t * dx, s[1] + t * dy);
     ((pt[0] - px).powi(2) + (pt[1] - py).powi(2)).sqrt()
 }
@@ -385,6 +378,15 @@ fn perp_dist(pt: &[f64; 2], s: &[f64; 2], e: &[f64; 2]) -> f64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn coastal_penalty_only_applies_to_the_tightest_cells() {
+        assert_eq!(edge_weight(10.0, 0.0, 8.0), 10.0);
+        assert_eq!(edge_weight(10.0, COASTAL_THRESHOLD, 8.0), 10.0);
+        assert!((edge_weight(10.0, 1.0, 8.0) - 80.0).abs() < 1e-4);
+        let mid = edge_weight(10.0, (COASTAL_THRESHOLD + 1.0) / 2.0, 8.0);
+        assert!((mid - 27.5).abs() < 1e-4, "quadratic ramp, got {mid}");
+    }
 
     /// Write a file to the temp dir and return its path.
     fn temp_file(name: &str, contents: &str) -> String {
@@ -429,6 +431,40 @@ mod tests {
             "path should start at the true origin port, got {:?}", first);
         assert!((last[0] - to[0]).abs() < 1e-6 && (last[1] - to[1]).abs() < 1e-6,
             "path should end at the true destination port, got {:?}", last);
+    }
+
+    #[test]
+    fn perp_dist_is_the_distance_to_the_segment() {
+        let (s, e) = ([0.0, 0.0], [2.0, 0.0]);
+        assert!((perp_dist(&[1.0, 1.0], &s, &e) - 1.0).abs() < 1e-12);
+        assert!((perp_dist(&[0.5, -0.25], &s, &e) - 0.25).abs() < 1e-12);
+        assert!((perp_dist(&[3.0, 0.0], &s, &e) - 1.0).abs() < 1e-12);
+    }
+
+    fn thin_island() -> LandClassifier {
+        let land = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[10.0,10.0],[10.002,10.0],[10.002,10.5],[10.0,10.5],[10.0,10.0]]]}}]}"#;
+        LandClassifier::load(&temp_file("sr_test_thin_island.geojson.json", land)).unwrap()
+    }
+
+    #[test]
+    fn douglas_peucker_keeps_a_point_whose_chord_would_cross_land() {
+        let classifier = thin_island();
+        let around_the_tip = [[9.99, 10.497], [10.001, 10.503], [10.012, 10.497]];
+        let simplified = douglas_peucker(&around_the_tip, 0.01, &classifier);
+        assert_eq!(simplified.len(), 3, "the chord cuts the island, so the tip point stays");
+
+        let open_water = [[9.99, 10.597], [10.001, 10.603], [10.012, 10.597]];
+        assert_eq!(douglas_peucker(&open_water, 0.01, &classifier).len(), 2);
+    }
+
+    #[test]
+    fn connector_may_leave_the_quay_but_not_cross_more_land() {
+        let classifier = thin_island();
+        let pin = [10.001, 10.25];
+        assert!(connector_clear(&classifier, [10.03, 10.25], pin), "east off the quay");
+        assert!(!connector_clear(&classifier, [9.95, 10.25], [10.03, 10.25]),
+            "a pin in the water east of the island cannot reach a node west of it");
     }
 
     #[test]

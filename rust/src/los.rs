@@ -1,4 +1,5 @@
 use crate::land::LandClassifier;
+use crate::router::BERTH_KM;
 
 /// Line-of-sight path simplification — forward greedy with bbox fast-path.
 ///
@@ -17,12 +18,16 @@ pub fn simplify(
     let mut result = vec![path[0]];
     let mut current = 0;
     let n = path.len();
+    let corridor_land = corridor_land_prefix(path, classifier);
 
     while current < n - 1 {
         let mut best = current + 1;
 
         for j in (current + 2)..n {
-            if can_skip(&path[current], &path[j], classifier) {
+            let replaced = corridor_land[j] - corridor_land[current];
+            if can_skip(&path[current], &path[j], classifier, current == 0, j == n - 1)
+                && !adds_corridor_land(classifier, path[current], path[j], replaced)
+            {
                 best = j;
             } else {
                 break;
@@ -36,12 +41,46 @@ pub fn simplify(
     result
 }
 
+/// Running total of the polygon land each segment of `path` covers inside
+/// carved corridors, which count as water. Entry `i` is the total up to point `i`.
+pub fn corridor_land_prefix(path: &[[f64; 2]], classifier: &LandClassifier) -> Vec<f64> {
+    let mut out = Vec::with_capacity(path.len());
+    out.push(0.0);
+    for w in path.windows(2) {
+        let km = if classifier.near_corridor(w[0], w[1]) { classifier.polygon_land_km(w[0], w[1]) } else { 0.0 };
+        out.push(out.last().copied().unwrap_or(0.0) + km);
+    }
+    out
+}
+
+/// True when the straight line `a`→`b` would draw over more polygon land than
+/// the stretch of path it replaces. Corridors are drawn wider than the fjords
+/// and rivers they follow, so a shortcut that stays inside one can still cut a
+/// bend across land; this keeps simplification from adding any.
+pub fn adds_corridor_land(classifier: &LandClassifier, a: [f64; 2], b: [f64; 2], replaced_km: f64) -> bool {
+    const SLACK_KM: f64 = 0.05;
+    classifier.near_corridor(a, b) && classifier.polygon_land_km(a, b) > replaced_km + SLACK_KM
+}
+
 /// Returns true if a straight line from `from` → `to` stays in water.
 ///
 /// Fast path: if the bounding box contains no land → O(1), returns true.
-/// Coastal path: 1km sampling with ±3km perpendicular band (quality-safe).
-/// Long lines near land are split into ≤100km chunks (each gets the fast path first).
-pub fn can_skip(from: &[f64; 2], to: &[f64; 2], classifier: &LandClassifier) -> bool {
+/// Coastal path: 1km sampling with ±3km perpendicular band (quality-safe),
+/// then an exact crossing test, because the raster misses islands thinner than
+/// a cell. Long lines near land are split into ≤100km chunks (each gets the
+/// fast path first). A flagged end is a port pin and gets the berth allowance.
+pub fn can_skip(
+    from: &[f64; 2],
+    to: &[f64; 2],
+    classifier: &LandClassifier,
+    from_berth: bool,
+    to_berth: bool,
+) -> bool {
+    raster_clear(from, to, classifier)
+        && classifier.drawn_segment_clear(*from, *to, from_berth, to_berth, BERTH_KM)
+}
+
+fn raster_clear(from: &[f64; 2], to: &[f64; 2], classifier: &LandClassifier) -> bool {
     let dlon = to[0] - from[0];
     let dlat = to[1] - from[1];
 
@@ -120,4 +159,29 @@ fn sample_line(
         }
     }
     true
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn sliver_island() -> LandClassifier {
+        let land = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[10.0,10.001],[10.5,10.001],[10.5,10.003],[10.0,10.003],[10.0,10.001]]]}}]}"#;
+        let mut d = std::env::temp_dir();
+        d.push("los_sliver");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("land.geojson.json");
+        std::fs::write(&p, land).unwrap();
+        let _ = std::fs::remove_file(d.join("land.geojson.json.raster"));
+        LandClassifier::load(p.to_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn line_of_sight_does_not_cut_an_island_the_raster_misses() {
+        let c = sliver_island();
+        assert!(!c.is_land(10.25, 10.002), "fixture: the raster must not see the sliver");
+        let path = [[10.25, 9.95], [10.55, 10.002], [10.25, 10.05]];
+        assert_eq!(simplify(&path, &c, 0.5).len(), 3);
+    }
 }
