@@ -74,16 +74,11 @@ class RealLand:
         self.prepared = {}
 
     def geom(self, key):
-        # GEOS builds a prepared geometry's index on its first query and crashes
-        # when two threads do that at once, so prepare and query it here.
         with self.lock:
             g = self.prepared.get(key)
             if g is None:
                 g = self.tiles.tile(*key)
                 shapely.prepare(g)
-                if not g.is_empty:
-                    x0, y0, x1, y1 = g.bounds
-                    shapely.contains_xy(g, (x0 + x1) / 2, (y0 + y1) / 2)
                 self.prepared[key] = g
         return g
 
@@ -120,7 +115,9 @@ class RealLand:
             g = self.geom(k)
             if g.is_empty:
                 continue
-            out[m] = shapely.contains_xy(g, lon[m], lat[m]) | shapely.intersects_xy(g.boundary, lon[m], lat[m])
+            # Prepared tiles shared across threads crash GEOS, so one query at a time.
+            with self.lock:
+                out[m] = shapely.contains_xy(g, lon[m], lat[m]) | shapely.intersects_xy(g.boundary, lon[m], lat[m])
         return out
 
     def hits(self, c, bbox=None, pad=0.03):
