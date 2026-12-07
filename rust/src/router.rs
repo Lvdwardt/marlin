@@ -284,15 +284,28 @@ pub fn snap_to_water(
     lon: f64, lat: f64,
 ) -> Snap {
     let cands = graph.nearest_k(lon, lat, SNAP_CANDIDATES);
-    let best = cands
+    let mut ranked: Vec<(usize, [f64; 2], f64)> = cands
         .iter()
-        .map(|&n| (n, [graph.lon(n), graph.lat(n)]))
-        .filter(|&(_, node)| connector_clear(classifier, node, [lon, lat]))
-        .map(|(n, node)| {
-            let cost = haversine_km(lon, lat, node[0], node[1]) + QUAY_COST * classifier.land_km([lon, lat], node);
-            (n, cost)
+        .map(|&n| {
+            let p = [graph.lon(n), graph.lat(n)];
+            (n, p, haversine_km(lon, lat, p[0], p[1]))
         })
-        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        .collect();
+    ranked.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+    let mut best: Option<(usize, f64)> = None;
+    for (n, node, dist_km) in ranked {
+        if let Some((_, best_cost)) = best
+            && dist_km > best_cost
+        {
+            break;
+        }
+        if let Some(land_km) = classifier.connector_land_km([lon, lat], node, BERTH_KM) {
+            let cost = dist_km + QUAY_COST * land_km;
+            if best.is_none_or(|(_, best_cost)| cost < best_cost) {
+                best = Some((n, cost));
+            }
+        }
+    }
     match best {
         Some((n, _)) => Snap { node: n, connector_clear: true },
         None => Snap { node: cands.first().copied().unwrap_or(0), connector_clear: false },
@@ -386,26 +399,43 @@ pub fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> 
 /// within `los::LANE_KEEP_KM` of the chord. Returns the indices kept.
 fn douglas_peucker(points: &[[f64; 2]], on_lane: &[bool], tolerance: f64, classifier: &LandClassifier) -> Vec<usize> {
     let lane_tolerance = crate::los::LANE_KEEP_KM / 111.0;
+    let inv_tol_sq = 1.0 / (tolerance * tolerance);
+    let inv_lane_tol_sq = 1.0 / (lane_tolerance * lane_tolerance);
     let n = points.len();
     if n <= 2 { return (0..n).collect(); }
 
     let mut keep = vec![false; n];
     keep[0] = true;
     keep[n - 1] = true;
-    let corridor_land = crate::los::corridor_land_prefix(points, classifier);
+    let corridor_land = crate::los::corridor_land_prefix_opt(points, classifier);
 
-    let mut stack: Vec<(usize, usize)> = vec![(0, n - 1)];
+    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(64);
+    stack.push((0, n - 1));
     while let Some((si, ei)) = stack.pop() {
         if ei <= si + 1 { continue; }
         let (s, e) = (points[si], points[ei]);
-        let (mut max_d, mut max_i) = (0.0_f64, si);
+        let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
+        let len_sq = dx * dx + dy * dy;
+        let inv_len_sq = if len_sq > 0.0 { 1.0 / len_sq } else { 0.0 };
+        let (mut max_d_sq, mut max_i) = (0.0_f64, si);
         for i in (si + 1)..ei {
-            let d = perp_dist(&points[i], &s, &e) / if on_lane[i] { lane_tolerance } else { tolerance };
-            if d > max_d { max_d = d; max_i = i; }
+            let pt = points[i];
+            let d_sq = if len_sq == 0.0 {
+                let ex = pt[0] - s[0];
+                let ey = pt[1] - s[1];
+                ex * ex + ey * ey
+            } else {
+                let t = (((pt[0] - s[0]) * dx + (pt[1] - s[1]) * dy) * inv_len_sq).clamp(0.0, 1.0);
+                let ex = pt[0] - (s[0] + t * dx);
+                let ey = pt[1] - (s[1] + t * dy);
+                ex * ex + ey * ey
+            } * if on_lane[i] { inv_lane_tol_sq } else { inv_tol_sq };
+            if d_sq > max_d_sq { max_d_sq = d_sq; max_i = i; }
         }
-        let split = max_d > 1.0
+        let replaced = corridor_land.as_ref().map_or(0.0, |c| c[ei] - c[si]);
+        let split = max_d_sq > 1.0
             || !classifier.drawn_segment_clear(s, e, si == 0, ei == n - 1, BERTH_KM)
-            || crate::los::adds_corridor_land(classifier, s, e, corridor_land[ei] - corridor_land[si]);
+            || crate::los::adds_corridor_land(classifier, s, e, replaced);
         if split {
             if max_i == si { max_i = (si + ei) / 2; }
             keep[max_i] = true;
@@ -417,6 +447,7 @@ fn douglas_peucker(points: &[[f64; 2]], on_lane: &[bool], tolerance: f64, classi
     (0..n).filter(|&i| keep[i]).collect()
 }
 
+#[cfg(test)]
 #[inline]
 fn perp_dist(pt: &[f64; 2], s: &[f64; 2], e: &[f64; 2]) -> f64 {
     let (dx, dy) = (e[0] - s[0], e[1] - s[1]);

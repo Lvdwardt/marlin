@@ -42,6 +42,7 @@ pub fn run(graph: &Graph, classifier: &LandClassifier, pairs_path: &str, out_pat
             .map(|_| {
                 s.spawn(|| {
                     let mut router = Router::new(graph.node_count);
+                    let mut scratch = server::ChaikinScratch::default();
                     let mut out = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -58,7 +59,7 @@ pub fn run(graph: &Graph, classifier: &LandClassifier, pairs_path: &str, out_pat
                         }
                         let l = los::simplify(&r.path, &r.on_lane, classifier, 0.5);
                         let los_ms = t.elapsed().as_secs_f64() * 1000.0 - route_ms;
-                        let smoothed = server::chaikin_smooth(&l, 4, classifier);
+                        let smoothed = server::chaikin_smooth_with(&l, 4, classifier, &mut scratch);
                         let total = t.elapsed().as_secs_f64() * 1000.0;
                         out.push((i, serde_json::json!({
                             "k": format!("{}|{}", p.a, p.b),
