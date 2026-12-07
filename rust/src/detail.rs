@@ -438,10 +438,10 @@ fn for_each_ring(path: &str, mut f: impl FnMut(&[[f64; 2]])) -> Result<(), Box<d
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn write_shp(path: &std::path::Path, polys: &[Vec<Vec<[f64; 2]>>]) {
+    pub(crate) fn write_shp(path: &std::path::Path, polys: &[Vec<Vec<[f64; 2]>>]) {
         let mut recs = Vec::new();
         for (n, poly) in polys.iter().enumerate() {
             let pts: Vec<[f64; 2]> = poly.iter().flatten().copied().collect();
