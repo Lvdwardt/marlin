@@ -250,8 +250,9 @@ mod tests {
         static WORLD: OnceLock<World> = OnceLock::new();
         WORLD.get_or_init(|| {
             let dir = data_dir();
-            let graph = Graph::load(&format!("{}/graph/sea-graph.json", dir))
+            let mut graph = Graph::load(&format!("{}/graph/sea-graph.json", dir))
                 .expect("graph not found — run `generate` first or set MARLIN_DATA");
+            graph.landmarks = Some(crate::landmarks::Landmarks::compute(&graph, 4));
             let osm = format!("{}/osm_land_simplified.geojson.json", dir);
             let land = if std::path::Path::new(&osm).exists() {
                 osm
