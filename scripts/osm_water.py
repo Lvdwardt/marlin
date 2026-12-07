@@ -6,7 +6,7 @@ across the fields beside it. This module reads the `water` layer of the
 OpenFreeMap vector tiles (OpenMapTiles schema: sea from the OSM coastline plus
 every river, lake and dock polygon) and caches each tile on disk.
 """
-import json, math, os, sys, time, urllib.request
+import json, math, os, sys, threading, time, urllib.request
 
 import numpy as np
 import shapely
@@ -90,7 +90,7 @@ class WaterTiles:
                     time.sleep(2 ** attempt)
             else:
                 raise SystemExit(f"could not fetch {url}")
-            tmp = path + ".part"
+            tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
             open(tmp, "wb").write(data)
             os.replace(tmp, path)
         return open(path, "rb").read()
