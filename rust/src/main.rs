@@ -14,6 +14,7 @@ mod lanes;
 mod bench;
 mod landmarks;
 mod radix_heap;
+mod leg_cache;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -441,6 +442,9 @@ fn load_graph_and_land(data_dir: &str, with_landmarks: bool) -> (graph::Graph, l
     (graph, classifier)
 }
 
+/// Points the leg cache may hold across all legs, about 16 bytes each.
+const LEG_CACHE_POINTS: usize = 2_000_000;
+
 /// Threads the landmark Dijkstras share while the land data loads.
 const LANDMARK_THREADS: usize = 2;
 
@@ -466,6 +470,7 @@ async fn run_server(args: &[String]) {
         classifier,
         viewer_path,
         routers: server::RouterPool::new(node_count, router_pool_size()),
+        legs: leg_cache::LegCache::new(LEG_CACHE_POINTS),
     });
 
     println!(

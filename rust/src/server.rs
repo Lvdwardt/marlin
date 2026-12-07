@@ -23,6 +23,7 @@ pub struct AppState {
     pub classifier: LandClassifier,
     pub viewer_path: String,
     pub routers: RouterPool,
+    pub legs: crate::leg_cache::LegCache,
 }
 
 /// A* scratch buffers shared by concurrent requests. Each buffer is sized to
@@ -164,6 +165,7 @@ fn cuts_corridor_land(classifier: &LandClassifier, prev: [f64; 2], corner: [f64;
 
 /// The three stages a caller sees: the raw A* path, the line-of-sight
 /// simplification, and the smoothed line the map actually draws.
+#[derive(Clone)]
 pub struct RoutedPath {
     pub raw: Vec<[f64; 2]>,
     pub los: Vec<[f64; 2]>,
@@ -276,8 +278,10 @@ async fn route_handler(
     let (from, to) = ([from[0], from[1]], [to[0], to[1]]);
 
     let result = tokio::task::spawn_blocking(move || {
-        state.routers.with(|router| {
-            route_pipeline(&state.graph, &state.classifier, router, from, to, penalty)
+        state.legs.get_or_route(from, to, penalty, || {
+            state.routers.with(|router| {
+                route_pipeline(&state.graph, &state.classifier, router, from, to, penalty)
+            })
         })
     })
     .await
@@ -327,8 +331,10 @@ fn route_multi(state: &AppState, ports: &[[f64; 2]], penalty: f32) -> Result<Mul
     let mut anchor_lon: Option<f64> = None;
 
     for (i, leg) in ports.windows(2).enumerate() {
-        let routed = state.routers.with(|router| {
-            route_pipeline(&state.graph, &state.classifier, router, leg[0], leg[1], penalty)
+        let routed = state.legs.get_or_route(leg[0], leg[1], penalty, || {
+            state.routers.with(|router| {
+                route_pipeline(&state.graph, &state.classifier, router, leg[0], leg[1], penalty)
+            })
         });
         let Some(mut r) = routed else { return Err(i + 1) };
 

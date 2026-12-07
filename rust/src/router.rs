@@ -1,6 +1,7 @@
 use crate::graph::Graph;
 use crate::land::LandClassifier;
 use crate::landmarks;
+use std::collections::HashMap;
 use crate::radix_heap::RadixHeap;
 use std::time::Instant;
 
@@ -34,7 +35,11 @@ pub struct Router {
     entries: Vec<Entry>,
     generation: u32,
     open: RadixHeap,
+    snaps: HashMap<[u64; 2], usize>,
 }
+
+/// How many port snaps a router remembers before it starts over.
+const SNAP_CACHE: usize = 4096;
 
 const MAX_GENERATION: u32 = u32::MAX >> 1;
 
@@ -43,7 +48,7 @@ impl Router {
         let entries = (0..node_count)
             .map(|_| Entry { tag: 0, came_from: u32::MAX, g_score: f64::INFINITY })
             .collect();
-        Router { entries, generation: 1, open: RadixHeap::new() }
+        Router { entries, generation: 1, open: RadixHeap::new(), snaps: HashMap::new() }
     }
 
     #[inline]
@@ -78,8 +83,8 @@ impl Router {
     ) -> Option<RouteResult> {
         let t0 = Instant::now();
 
-        let start = snap_to_water(graph, classifier, from_lon, from_lat).node;
-        let end   = snap_to_water(graph, classifier, to_lon, to_lat).node;
+        let start = self.snap(graph, classifier, from_lon, from_lat);
+        let end = self.snap(graph, classifier, to_lon, to_lat);
         let snap_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         if start == end {
@@ -138,6 +143,19 @@ impl Router {
             snap_ms,
             search_ms,
         })
+    }
+
+    fn snap(&mut self, graph: &Graph, classifier: &LandClassifier, lon: f64, lat: f64) -> usize {
+        let key = [lon.to_bits(), lat.to_bits()];
+        if let Some(&node) = self.snaps.get(&key) {
+            return node;
+        }
+        if self.snaps.len() >= SNAP_CACHE {
+            self.snaps.clear();
+        }
+        let node = snap_to_water(graph, classifier, lon, lat).node;
+        self.snaps.insert(key, node);
+        node
     }
 
     /// A* from `start` to `end`. On success the `came_from` chain from `end`
