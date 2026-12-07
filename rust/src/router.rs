@@ -1,6 +1,8 @@
 use crate::graph::Graph;
 use crate::land::LandClassifier;
-use std::collections::BinaryHeap;
+use crate::landmarks;
+use std::collections::HashMap;
+use crate::radix_heap::RadixHeap;
 use std::time::Instant;
 
 #[allow(dead_code)]
@@ -11,6 +13,10 @@ pub struct RouteResult {
     pub distance_km: f64,
     pub nodes_explored: usize,
     pub time_ms: f64,
+    /// Time spent snapping both ends to the graph.
+    pub snap_ms: f64,
+    /// Time spent in the graph search alone.
+    pub search_ms: f64,
 }
 
 /// Per-node scratch entry. Keyed by epoch so the whole array can be
@@ -28,7 +34,11 @@ struct Entry {
 pub struct Router {
     entries: Vec<Entry>,
     generation: u32,
+    open: RadixHeap,
+    snaps: HashMap<[u64; 2], usize>,
 }
+
+const SNAP_CACHE: usize = 4096;
 
 const MAX_GENERATION: u32 = u32::MAX >> 1;
 
@@ -37,7 +47,7 @@ impl Router {
         let entries = (0..node_count)
             .map(|_| Entry { tag: 0, came_from: u32::MAX, g_score: f64::INFINITY })
             .collect();
-        Router { entries, generation: 1 }
+        Router { entries, generation: 1, open: RadixHeap::new(), snaps: HashMap::new() }
     }
 
     #[inline]
@@ -72,8 +82,9 @@ impl Router {
     ) -> Option<RouteResult> {
         let t0 = Instant::now();
 
-        let start = snap_to_water(graph, classifier, from_lon, from_lat).node;
-        let end   = snap_to_water(graph, classifier, to_lon, to_lat).node;
+        let start = self.snap(graph, classifier, from_lon, from_lat);
+        let end = self.snap(graph, classifier, to_lon, to_lat);
+        let snap_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         if start == end {
             // Both ports snap to the same graph node. Return the true port
@@ -90,95 +101,125 @@ impl Router {
                 distance_km: haversine_km(from_lon, from_lat, to_lon, to_lat),
                 nodes_explored: 0,
                 time_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                snap_ms,
+                search_ms: 0.0,
             });
         }
 
-        // O(1) — only touched entries pay initialization cost
-        self.reset();
+        let nodes_explored = self.search(graph, start, end, coastal_penalty)?;
+        let search_ms = t0.elapsed().as_secs_f64() * 1000.0 - snap_ms;
+        // Reconstruct path
+        let mut path = Vec::new();
+        let mut on_lane = Vec::new();
+        let mut id = end;
+        loop {
+            path.push([graph.lon(id), graph.lat(id)]);
+            on_lane.push(graph.depth(id) == crate::graph_builder::LANE_DEPTH);
+            let cf = self.entries[id].came_from;
+            if cf == u32::MAX { break; }
+            id = cf as usize;
+        }
+        path.reverse();
+        on_lane.reverse();
+        // The path begins/ends at the snapped graph nodes, not the real
+        // ports. For well-connected coastal ports the snapped node sits
+        // metres offshore so nobody noticed; for isolated ports (small
+        // islands like Bermuda) it can be hundreds of km away, leaving
+        // the line nowhere near the pin. Stitch the true port coordinates
+        // onto the ends when the connector stays in open water.
+        let connector_km = stitch_endpoints(
+            &mut path, &mut on_lane, classifier,
+            from_lon, from_lat, to_lon, to_lat,
+        );
+        unwrap_lons(&mut path);
+        let kept = douglas_peucker(&path, &on_lane, 0.01, classifier);
+        Some(RouteResult {
+            path: kept.iter().map(|&i| path[i]).collect(),
+            on_lane: kept.iter().map(|&i| on_lane[i]).collect(),
+            distance_km: self.entries[end].g_score + connector_km,
+            nodes_explored,
+            time_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            snap_ms,
+            search_ms,
+        })
+    }
 
-        let end_lon = graph.lon(end);
-        let end_lat = graph.lat(end);
+    fn snap(&mut self, graph: &Graph, classifier: &LandClassifier, lon: f64, lat: f64) -> usize {
+        let key = [lon.to_bits(), lat.to_bits()];
+        if let Some(&node) = self.snaps.get(&key) {
+            return node;
+        }
+        if self.snaps.len() >= SNAP_CACHE {
+            self.snaps.clear();
+        }
+        let node = snap_to_water(graph, classifier, lon, lat).node;
+        self.snaps.insert(key, node);
+        node
+    }
+
+    fn search(&mut self, graph: &Graph, start: usize, end: usize, coastal_penalty: f32) -> Option<usize> {
+        self.reset();
+        let (end_lon, end_lat) = (graph.lon(end), graph.lat(end));
+        let alt = graph.landmarks.as_ref().filter(|_| coastal_penalty >= landmarks::PENALTY).map(|l| l.target(end));
+        let haversine_order = |v: usize| HEURISTIC_SCALE * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat);
+        let heuristic = |v: usize| -> f64 {
+            match &alt {
+                Some(a) => a.bound(v).max(CHEAPEST_KM_COST * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat)),
+                None => HEURISTIC_SCALE * haversine_km(graph.lon(v), graph.lat(v), end_lon, end_lat),
+            }
+        };
 
         self.get(start).g_score = 0.0;
-
-        let mut open = BinaryHeap::<AStarNode>::new();
-        open.push(AStarNode {
-            f: HEURISTIC_SCALE * haversine_km(graph.lon(start), graph.lat(start), end_lon, end_lat),
-            node: start as u32,
-        });
+        let mut open = std::mem::take(&mut self.open);
+        open.clear();
+        open.push(heuristic(start), start as u32);
 
         let mut nodes_explored = 0usize;
-        const MAX_STEPS: usize = 5_000_000;
-
-        while let Some(AStarNode { node, .. }) = open.pop() {
+        let mut found = None;
+        while let Some((key, node)) = open.pop() {
             let cur = node as usize;
-
-            if cur == end {
-                // Reconstruct path
-                let mut path = Vec::new();
-                let mut on_lane = Vec::new();
-                let mut id = end;
-                loop {
-                    path.push([graph.lon(id), graph.lat(id)]);
-                    on_lane.push(graph.depth(id) == crate::graph_builder::LANE_DEPTH);
-                    let cf = self.entries[id].came_from;
-                    if cf == u32::MAX { break; }
-                    id = cf as usize;
-                }
-                path.reverse();
-                on_lane.reverse();
-                // The path begins/ends at the snapped graph nodes, not the real
-                // ports. For well-connected coastal ports the snapped node sits
-                // metres offshore so nobody noticed; for isolated ports (small
-                // islands like Bermuda) it can be hundreds of km away, leaving
-                // the line nowhere near the pin. Stitch the true port coordinates
-                // onto the ends when the connector stays in open water.
-                let connector_km = stitch_endpoints(
-                    &mut path, &mut on_lane, classifier,
-                    from_lon, from_lat, to_lon, to_lat,
-                );
-                unwrap_lons(&mut path);
-                let kept = douglas_peucker(&path, &on_lane, 0.01, classifier);
-                return Some(RouteResult {
-                    path: kept.iter().map(|&i| path[i]).collect(),
-                    on_lane: kept.iter().map(|&i| on_lane[i]).collect(),
-                    distance_km: self.entries[end].g_score + connector_km,
-                    nodes_explored,
-                    time_ms: t0.elapsed().as_secs_f64() * 1000.0,
-                });
+            if found.is_some() && key > self.entries[end].g_score + SETTLE_KM {
+                break;
             }
-
-            {
+            if cur == end {
+                found = Some(nodes_explored);
+                continue;
+            }
+            let cur_g = {
                 let e = self.get(cur);
                 if e.tag & 1 == 1 { continue; }
                 e.tag |= 1;
+                e.g_score
+            };
+            if found.is_some() && cur_g + heuristic(cur) >= self.entries[end].g_score {
+                continue;
             }
-
             nodes_explored += 1;
             if nodes_explored >= MAX_STEPS {
                 eprintln!("A* cap hit after {nodes_explored} nodes");
-                return None;
+                break;
             }
-
-            let cur_g = self.entries[cur].g_score;
-
+            let mut cur_order = None;
             for (neighbor, base_w, dr) in graph.edges(cur) {
-                if self.get(neighbor).tag & 1 == 1 { continue; }
-
-                let w = edge_weight(base_w, dr, coastal_penalty) as f64;
-                let tentative_g = cur_g + w;
-
+                let tentative_g = cur_g + edge_weight(base_w, dr, coastal_penalty) as f64;
                 let nb = self.get(neighbor);
                 if tentative_g < nb.g_score {
                     nb.g_score = tentative_g;
                     nb.came_from = cur as u32;
-                    let h = HEURISTIC_SCALE * haversine_km(graph.lon(neighbor), graph.lat(neighbor), end_lon, end_lat);
-                    open.push(AStarNode { f: tentative_g + h, node: neighbor as u32 });
+                    nb.tag &= !1;
+                    open.push(tentative_g + heuristic(neighbor), neighbor as u32);
+                } else if tentative_g == nb.g_score && nb.came_from != u32::MAX {
+                    let held = nb.came_from as usize;
+                    let held_order = self.entries[held].g_score + haversine_order(held);
+                    let order = *cur_order.get_or_insert_with(|| cur_g + haversine_order(cur));
+                    if order < held_order {
+                        self.entries[neighbor].came_from = cur as u32;
+                    }
                 }
             }
         }
-
-        None
+        self.open = open;
+        found
     }
 }
 
@@ -214,6 +255,12 @@ pub const LANE_COST: f32 = 0.7;
 /// that bends away from the target is still found.
 const HEURISTIC_SCALE: f64 = LANE_COST as f64;
 
+const CHEAPEST_KM_COST: f64 = 0.57;
+
+const MAX_STEPS: usize = 5_000_000;
+
+const SETTLE_KM: f64 = 0.01;
+
 /// How many candidate nodes to consider when snapping a port to the graph.
 const SNAP_CANDIDATES: usize = 16;
 
@@ -237,15 +284,28 @@ pub fn snap_to_water(
     lon: f64, lat: f64,
 ) -> Snap {
     let cands = graph.nearest_k(lon, lat, SNAP_CANDIDATES);
-    let best = cands
+    let mut ranked: Vec<(usize, [f64; 2], f64)> = cands
         .iter()
-        .map(|&n| (n, [graph.lon(n), graph.lat(n)]))
-        .filter(|&(_, node)| connector_clear(classifier, node, [lon, lat]))
-        .map(|(n, node)| {
-            let cost = haversine_km(lon, lat, node[0], node[1]) + QUAY_COST * classifier.land_km([lon, lat], node);
-            (n, cost)
+        .map(|&n| {
+            let p = [graph.lon(n), graph.lat(n)];
+            (n, p, haversine_km(lon, lat, p[0], p[1]))
         })
-        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        .collect();
+    ranked.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+    let mut best: Option<(usize, f64)> = None;
+    for (n, node, dist_km) in ranked {
+        if let Some((_, best_cost)) = best
+            && dist_km > best_cost
+        {
+            break;
+        }
+        if let Some(land_km) = classifier.connector_land_km([lon, lat], node, BERTH_KM) {
+            let cost = dist_km + QUAY_COST * land_km;
+            if best.is_none_or(|(_, best_cost)| cost < best_cost) {
+                best = Some((n, cost));
+            }
+        }
+    }
     match best {
         Some((n, _)) => Snap { node: n, connector_clear: true },
         None => Snap { node: cands.first().copied().unwrap_or(0), connector_clear: false },
@@ -321,7 +381,7 @@ pub const COASTAL_THRESHOLD: f32 = 0.9;
 /// length, the tightest cells near land cost up to `coastal_penalty` times it.
 /// An edge between two lane nodes, depth ratio 0, costs `LANE_COST` times it.
 #[inline]
-fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 {
+pub fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 {
     if depth_ratio == 0.0 {
         base_weight * LANE_COST
     } else if depth_ratio <= COASTAL_THRESHOLD {
@@ -332,23 +392,6 @@ fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 
     }
 }
 
-#[derive(PartialEq)]
-struct AStarNode {
-    f: f64,
-    node: u32,
-}
-
-impl Eq for AStarNode {}
-
-impl PartialOrd for AStarNode {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
-}
-
-impl Ord for AStarNode {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other.f.partial_cmp(&self.f).unwrap_or(std::cmp::Ordering::Equal)
-    }
-}
 
 /// Douglas-Peucker simplification that never drops a point when the chord
 /// replacing it would cross land. The path's two ends are port pins, so the
@@ -356,26 +399,43 @@ impl Ord for AStarNode {
 /// within `los::LANE_KEEP_KM` of the chord. Returns the indices kept.
 fn douglas_peucker(points: &[[f64; 2]], on_lane: &[bool], tolerance: f64, classifier: &LandClassifier) -> Vec<usize> {
     let lane_tolerance = crate::los::LANE_KEEP_KM / 111.0;
+    let inv_tol_sq = 1.0 / (tolerance * tolerance);
+    let inv_lane_tol_sq = 1.0 / (lane_tolerance * lane_tolerance);
     let n = points.len();
     if n <= 2 { return (0..n).collect(); }
 
     let mut keep = vec![false; n];
     keep[0] = true;
     keep[n - 1] = true;
-    let corridor_land = crate::los::corridor_land_prefix(points, classifier);
+    let corridor_land = crate::los::corridor_land_prefix_opt(points, classifier);
 
-    let mut stack: Vec<(usize, usize)> = vec![(0, n - 1)];
+    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(64);
+    stack.push((0, n - 1));
     while let Some((si, ei)) = stack.pop() {
         if ei <= si + 1 { continue; }
         let (s, e) = (points[si], points[ei]);
-        let (mut max_d, mut max_i) = (0.0_f64, si);
+        let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
+        let len_sq = dx * dx + dy * dy;
+        let inv_len_sq = if len_sq > 0.0 { 1.0 / len_sq } else { 0.0 };
+        let (mut max_d_sq, mut max_i) = (0.0_f64, si);
         for i in (si + 1)..ei {
-            let d = perp_dist(&points[i], &s, &e) / if on_lane[i] { lane_tolerance } else { tolerance };
-            if d > max_d { max_d = d; max_i = i; }
+            let pt = points[i];
+            let d_sq = if len_sq == 0.0 {
+                let ex = pt[0] - s[0];
+                let ey = pt[1] - s[1];
+                ex * ex + ey * ey
+            } else {
+                let t = (((pt[0] - s[0]) * dx + (pt[1] - s[1]) * dy) * inv_len_sq).clamp(0.0, 1.0);
+                let ex = pt[0] - (s[0] + t * dx);
+                let ey = pt[1] - (s[1] + t * dy);
+                ex * ex + ey * ey
+            } * if on_lane[i] { inv_lane_tol_sq } else { inv_tol_sq };
+            if d_sq > max_d_sq { max_d_sq = d_sq; max_i = i; }
         }
-        let split = max_d > 1.0
+        let replaced = corridor_land.as_ref().map_or(0.0, |c| c[ei] - c[si]);
+        let split = max_d_sq > 1.0
             || !classifier.drawn_segment_clear(s, e, si == 0, ei == n - 1, BERTH_KM)
-            || crate::los::adds_corridor_land(classifier, s, e, corridor_land[ei] - corridor_land[si]);
+            || crate::los::adds_corridor_land(classifier, s, e, replaced);
         if split {
             if max_i == si { max_i = (si + ei) / 2; }
             keep[max_i] = true;
@@ -387,6 +447,7 @@ fn douglas_peucker(points: &[[f64; 2]], on_lane: &[bool], tolerance: f64, classi
     (0..n).filter(|&i| keep[i]).collect()
 }
 
+#[cfg(test)]
 #[inline]
 fn perp_dist(pt: &[f64; 2], s: &[f64; 2], e: &[f64; 2]) -> f64 {
     let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
@@ -427,6 +488,49 @@ mod tests {
     fn all_water() -> LandClassifier {
         let p = temp_file("sr_test_water.geojson.json", r#"{"features":[]}"#);
         LandClassifier::load(&p).unwrap()
+    }
+
+    fn grid_graph() -> Graph {
+        let n = 15;
+        let id = |c: usize, r: usize| r * n + c;
+        let mut nodes = Vec::new();
+        for r in 0..n {
+            for c in 0..n {
+                let depth = if r == 7 { 0.0 } else if c == 5 && r > 2 { 16.0 } else { 4.0 };
+                nodes.extend([-40.0 + 0.1 * c as f64, 36.0 + 0.1 * r as f64, depth]);
+            }
+        }
+        let mut edges = Vec::new();
+        for r in 0..n {
+            for c in 0..n {
+                for (c2, r2) in [(c + 1, r), (c, r + 1)] {
+                    if c2 < n && r2 < n {
+                        let (a, b) = (id(c, r), id(c2, r2));
+                        let km = haversine_km(nodes[a * 3], nodes[a * 3 + 1], nodes[b * 3], nodes[b * 3 + 1]);
+                        edges.extend([a as f64, b as f64, (km * 10.0).ceil()]);
+                    }
+                }
+            }
+        }
+        let json = serde_json::json!({"nodeCount": n * n, "edgeCount": edges.len() / 3, "nodes": nodes, "edges": edges});
+        Graph::load(&temp_file("sr_test_grid.json", &json.to_string())).unwrap()
+    }
+
+    #[test]
+    fn landmarks_change_the_work_not_the_cost() {
+        let mut graph = grid_graph();
+        let classifier = all_water();
+        let ends = [([-40.0, 36.0], [-38.6, 37.4]), ([-38.6, 36.1], [-40.0, 37.3]), ([-39.9, 37.4], [-39.0, 36.0])];
+        let plain: Vec<_> = ends
+            .iter()
+            .map(|(a, b)| Router::new(graph.node_count).find_route(&graph, &classifier, a[0], a[1], b[0], b[1], 8.0).unwrap())
+            .collect();
+        graph.landmarks = Some(crate::landmarks::Landmarks::compute(&graph, 2));
+        for ((a, b), p) in ends.iter().zip(&plain) {
+            let r = Router::new(graph.node_count).find_route(&graph, &classifier, a[0], a[1], b[0], b[1], 8.0).unwrap();
+            assert!((r.distance_km - p.distance_km).abs() < 1e-9, "{a:?} -> {b:?}: {} vs {}", r.distance_km, p.distance_km);
+            assert!(r.nodes_explored <= p.nodes_explored);
+        }
     }
 
     /// Two open-ocean nodes at lat 36, joined by one edge.
