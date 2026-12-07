@@ -1,0 +1,1366 @@
+{
+ "penalty": 8,
+ "note": "Pairs where Marlin and the AIS lanes disagreed most, for scripts/check_ais.py. Ports from rust/tests/fixtures/ports.json.",
+ "clusters": [
+  {
+   "id": "alaska-inside-passage:Juneau|Skagway",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Juneau|Skagway",
+     "from": "Juneau",
+     "to": "Skagway",
+     "fromLatLon": [
+      58.2989,
+      -134.417
+     ],
+     "toLatLon": [
+      59.4565,
+      -135.32
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Skagway|Juneau",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Skagway|Juneau",
+     "from": "Skagway",
+     "to": "Juneau",
+     "fromLatLon": [
+      59.4565,
+      -135.32
+     ],
+     "toLatLon": [
+      58.2989,
+      -134.417
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Endicott Arm Fjord|Juneau",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Endicott Arm Fjord|Juneau",
+     "from": "Endicott Arm Fjord",
+     "to": "Juneau",
+     "fromLatLon": [
+      57.6836,
+      -133.408
+     ],
+     "toLatLon": [
+      58.2989,
+      -134.417
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Skagway|Endicott Arm Fjord",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Skagway|Endicott Arm Fjord",
+     "from": "Skagway",
+     "to": "Endicott Arm Fjord",
+     "fromLatLon": [
+      59.4565,
+      -135.32
+     ],
+     "toLatLon": [
+      57.6836,
+      -133.408
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Juneau|Ketchikan",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Juneau|Ketchikan",
+     "from": "Juneau",
+     "to": "Ketchikan",
+     "fromLatLon": [
+      58.2989,
+      -134.417
+     ],
+     "toLatLon": [
+      55.3546,
+      -131.692
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Ketchikan|Tracy Arm Fjord",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Ketchikan|Tracy Arm Fjord",
+     "from": "Ketchikan",
+     "to": "Tracy Arm Fjord",
+     "fromLatLon": [
+      55.3546,
+      -131.692
+     ],
+     "toLatLon": [
+      57.8569,
+      -133.589
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Tracy Arm Fjord|Skagway",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Tracy Arm Fjord|Skagway",
+     "from": "Tracy Arm Fjord",
+     "to": "Skagway",
+     "fromLatLon": [
+      57.8569,
+      -133.589
+     ],
+     "toLatLon": [
+      59.4565,
+      -135.32
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Juneau|Tracy Arm Fjord",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Juneau|Tracy Arm Fjord",
+     "from": "Juneau",
+     "to": "Tracy Arm Fjord",
+     "fromLatLon": [
+      58.2989,
+      -134.417
+     ],
+     "toLatLon": [
+      57.8569,
+      -133.589
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Icy Strait Point|Juneau",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Icy Strait Point|Juneau",
+     "from": "Icy Strait Point",
+     "to": "Juneau",
+     "fromLatLon": [
+      58.1313,
+      -135.461
+     ],
+     "toLatLon": [
+      58.2989,
+      -134.417
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Sitka|Juneau",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Sitka|Juneau",
+     "from": "Sitka",
+     "to": "Juneau",
+     "fromLatLon": [
+      57.1262,
+      -135.379
+     ],
+     "toLatLon": [
+      58.2989,
+      -134.417
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Ketchikan|Vancouver",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Ketchikan|Vancouver",
+     "from": "Ketchikan",
+     "to": "Vancouver",
+     "fromLatLon": [
+      55.3546,
+      -131.692
+     ],
+     "toLatLon": [
+      49.2886,
+      -123.109
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Seattle|Victoria",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Seattle|Victoria",
+     "from": "Seattle",
+     "to": "Victoria",
+     "fromLatLon": [
+      47.6062,
+      -122.332
+     ],
+     "toLatLon": [
+      48.4223,
+      -123.371
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Vancouver|Ketchikan",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Vancouver|Ketchikan",
+     "from": "Vancouver",
+     "to": "Ketchikan",
+     "fromLatLon": [
+      49.2886,
+      -123.109
+     ],
+     "toLatLon": [
+      55.3546,
+      -131.692
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Glacier Bay|Sitka",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Glacier Bay|Sitka",
+     "from": "Glacier Bay",
+     "to": "Sitka",
+     "fromLatLon": [
+      58.5682,
+      -136.027
+     ],
+     "toLatLon": [
+      57.1262,
+      -135.379
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Skagway|Glacier Bay",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Skagway|Glacier Bay",
+     "from": "Skagway",
+     "to": "Glacier Bay",
+     "fromLatLon": [
+      59.4565,
+      -135.32
+     ],
+     "toLatLon": [
+      58.5682,
+      -136.027
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Hubbard Glacier|Seward",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Hubbard Glacier|Seward",
+     "from": "Hubbard Glacier",
+     "to": "Seward",
+     "fromLatLon": [
+      60.0443,
+      -139.54
+     ],
+     "toLatLon": [
+      60.1049,
+      -149.441
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Haines|Juneau",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Haines|Juneau",
+     "from": "Haines",
+     "to": "Juneau",
+     "fromLatLon": [
+      59.2323,
+      -135.434
+     ],
+     "toLatLon": [
+      58.2989,
+      -134.417
+     ]
+    }
+   ]
+  },
+  {
+   "id": "alaska-inside-passage:Prince Rupert|Ketchikan",
+   "region": "alaska-inside-passage",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Prince Rupert|Ketchikan",
+     "from": "Prince Rupert",
+     "to": "Ketchikan",
+     "fromLatLon": [
+      54.315,
+      -130.321
+     ],
+     "toLatLon": [
+      55.3546,
+      -131.692
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Ålesund|Flåm",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Ålesund|Flåm",
+     "from": "Ålesund",
+     "to": "Flåm",
+     "fromLatLon": [
+      62.471,
+      6.14956
+     ],
+     "toLatLon": [
+      60.8626,
+      7.11546
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Bremerhaven|Flåm",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Bremerhaven|Flåm",
+     "from": "Bremerhaven",
+     "to": "Flåm",
+     "fromLatLon": [
+      53.5491,
+      8.55901
+     ],
+     "toLatLon": [
+      60.8626,
+      7.11546
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Copenhagen|Hellesylt",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Copenhagen|Hellesylt",
+     "from": "Copenhagen",
+     "to": "Hellesylt",
+     "fromLatLon": [
+      55.6818,
+      12.5985
+     ],
+     "toLatLon": [
+      62.0866,
+      6.86573
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Andalsnes|Geiranger",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Andalsnes|Geiranger",
+     "from": "Andalsnes",
+     "to": "Geiranger",
+     "fromLatLon": [
+      62.5694,
+      7.69017
+     ],
+     "toLatLon": [
+      62.1017,
+      7.20634
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Hellesylt|Geiranger",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Hellesylt|Geiranger",
+     "from": "Hellesylt",
+     "to": "Geiranger",
+     "fromLatLon": [
+      62.0866,
+      6.86573
+     ],
+     "toLatLon": [
+      62.1017,
+      7.20634
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Bergen|Flåm",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Bergen|Flåm",
+     "from": "Bergen",
+     "to": "Flåm",
+     "fromLatLon": [
+      60.3947,
+      5.31842
+     ],
+     "toLatLon": [
+      60.8626,
+      7.11546
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Stavanger|Bergen",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Stavanger|Bergen",
+     "from": "Stavanger",
+     "to": "Bergen",
+     "fromLatLon": [
+      58.9735,
+      5.73889
+     ],
+     "toLatLon": [
+      60.3947,
+      5.31842
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Olden|Bergen",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Olden|Bergen",
+     "from": "Olden",
+     "to": "Bergen",
+     "fromLatLon": [
+      61.8402,
+      6.80751
+     ],
+     "toLatLon": [
+      60.3947,
+      5.31842
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Geiranger|Ålesund",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Geiranger|Ålesund",
+     "from": "Geiranger",
+     "to": "Ålesund",
+     "fromLatLon": [
+      62.1017,
+      7.20634
+     ],
+     "toLatLon": [
+      62.471,
+      6.14956
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Hamburg|Stavanger",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Hamburg|Stavanger",
+     "from": "Hamburg",
+     "to": "Stavanger",
+     "fromLatLon": [
+      53.5395,
+      10.0051
+     ],
+     "toLatLon": [
+      58.9735,
+      5.73889
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Kiel|Bergen",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Kiel|Bergen",
+     "from": "Kiel",
+     "to": "Bergen",
+     "fromLatLon": [
+      54.3217,
+      10.1444
+     ],
+     "toLatLon": [
+      60.3947,
+      5.31842
+     ]
+    }
+   ]
+  },
+  {
+   "id": "norway-fjords:Stavanger|Olden",
+   "region": "norway-fjords",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Stavanger|Olden",
+     "from": "Stavanger",
+     "to": "Olden",
+     "fromLatLon": [
+      58.9735,
+      5.73889
+     ],
+     "toLatLon": [
+      61.8402,
+      6.80751
+     ]
+    }
+   ]
+  },
+  {
+   "id": "new-york:Kings Wharf|New York",
+   "region": "new-york",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Kings Wharf|New York",
+     "from": "Kings Wharf",
+     "to": "New York",
+     "fromLatLon": [
+      32.3288,
+      -64.8295
+     ],
+     "toLatLon": [
+      40.7627,
+      -74.0072
+     ]
+    }
+   ]
+  },
+  {
+   "id": "new-york:Baltimore|New York",
+   "region": "new-york",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Baltimore|New York",
+     "from": "Baltimore",
+     "to": "New York",
+     "fromLatLon": [
+      39.2904,
+      -76.6122
+     ],
+     "toLatLon": [
+      40.7627,
+      -74.0072
+     ]
+    }
+   ]
+  },
+  {
+   "id": "new-york:Cape Liberty (Bayonne)|Kings Wharf",
+   "region": "new-york",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Cape Liberty (Bayonne)|Kings Wharf",
+     "from": "Cape Liberty (Bayonne)",
+     "to": "Kings Wharf",
+     "fromLatLon": [
+      40.6676,
+      -74.0776
+     ],
+     "toLatLon": [
+      32.3288,
+      -64.8295
+     ]
+    }
+   ]
+  },
+  {
+   "id": "new-york:New York|Port Canaveral",
+   "region": "new-york",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "New York|Port Canaveral",
+     "from": "New York",
+     "to": "Port Canaveral",
+     "fromLatLon": [
+      40.7627,
+      -74.0072
+     ],
+     "toLatLon": [
+      28.4036,
+      -80.6069
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:Miami|Nassau",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Miami|Nassau",
+     "from": "Miami",
+     "to": "Nassau",
+     "fromLatLon": [
+      25.7769,
+      -80.1719
+     ],
+     "toLatLon": [
+      25.0831,
+      -77.3387
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:Fort Lauderdale|Cozumel",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Fort Lauderdale|Cozumel",
+     "from": "Fort Lauderdale",
+     "to": "Cozumel",
+     "fromLatLon": [
+      26.1003,
+      -80.1128
+     ],
+     "toLatLon": [
+      20.5121,
+      -86.9541
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:Miami|Cozumel",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Miami|Cozumel",
+     "from": "Miami",
+     "to": "Cozumel",
+     "fromLatLon": [
+      25.7769,
+      -80.1719
+     ],
+     "toLatLon": [
+      20.5121,
+      -86.9541
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:San Juan|Philipsburg",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "San Juan|Philipsburg",
+     "from": "San Juan",
+     "to": "Philipsburg",
+     "fromLatLon": [
+      18.4663,
+      -66.1135
+     ],
+     "toLatLon": [
+      18.0145,
+      -63.0438
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:Port Canaveral|Nassau",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Port Canaveral|Nassau",
+     "from": "Port Canaveral",
+     "to": "Nassau",
+     "fromLatLon": [
+      28.4036,
+      -80.6069
+     ],
+     "toLatLon": [
+      25.0831,
+      -77.3387
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:Galveston|Cozumel",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Galveston|Cozumel",
+     "from": "Galveston",
+     "to": "Cozumel",
+     "fromLatLon": [
+      29.3161,
+      -94.7794
+     ],
+     "toLatLon": [
+      20.5121,
+      -86.9541
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:Costa Maya|Roatan Island",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Costa Maya|Roatan Island",
+     "from": "Costa Maya",
+     "to": "Roatan Island",
+     "fromLatLon": [
+      18.7381,
+      -87.6947
+     ],
+     "toLatLon": [
+      16.48,
+      -86.52
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:Bridgetown|Castries",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Bridgetown|Castries",
+     "from": "Bridgetown",
+     "to": "Castries",
+     "fromLatLon": [
+      13.104,
+      -59.6261
+     ],
+     "toLatLon": [
+      14.0144,
+      -60.9946
+     ]
+    }
+   ]
+  },
+  {
+   "id": "caribbean:Fort Lauderdale|Nassau",
+   "region": "caribbean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Fort Lauderdale|Nassau",
+     "from": "Fort Lauderdale",
+     "to": "Nassau",
+     "fromLatLon": [
+      26.1003,
+      -80.1128
+     ],
+     "toLatLon": [
+      25.0831,
+      -77.3387
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Marseille|Genoa",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Marseille|Genoa",
+     "from": "Marseille",
+     "to": "Genoa",
+     "fromLatLon": [
+      43.3086,
+      5.3667
+     ],
+     "toLatLon": [
+      44.4163,
+      8.91865
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Barcelona|Palma de Mallorca",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Barcelona|Palma de Mallorca",
+     "from": "Barcelona",
+     "to": "Palma de Mallorca",
+     "fromLatLon": [
+      41.3601,
+      2.18003
+     ],
+     "toLatLon": [
+      39.5515,
+      2.63338
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Civitavecchia (Rome)|Naples",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Civitavecchia (Rome)|Naples",
+     "from": "Civitavecchia (Rome)",
+     "to": "Naples",
+     "fromLatLon": [
+      42.0985,
+      11.7823
+     ],
+     "toLatLon": [
+      40.8383,
+      14.2651
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Naples|Messina",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Naples|Messina",
+     "from": "Naples",
+     "to": "Messina",
+     "fromLatLon": [
+      40.8383,
+      14.2651
+     ],
+     "toLatLon": [
+      38.1897,
+      15.5601
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Messina|Valletta",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Messina|Valletta",
+     "from": "Messina",
+     "to": "Valletta",
+     "fromLatLon": [
+      38.1897,
+      15.5601
+     ],
+     "toLatLon": [
+      35.8889,
+      14.5107
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Piraeus (Athens)|Mykonos",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Piraeus (Athens)|Mykonos",
+     "from": "Piraeus (Athens)",
+     "to": "Mykonos",
+     "fromLatLon": [
+      37.944,
+      23.6391
+     ],
+     "toLatLon": [
+      37.4527,
+      25.3179
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Mykonos|Santorini",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Mykonos|Santorini",
+     "from": "Mykonos",
+     "to": "Santorini",
+     "fromLatLon": [
+      37.4527,
+      25.3179
+     ],
+     "toLatLon": [
+      36.4156,
+      25.4346
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Trieste|Split",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Trieste|Split",
+     "from": "Trieste",
+     "to": "Split",
+     "fromLatLon": [
+      45.6451,
+      13.7603
+     ],
+     "toLatLon": [
+      43.5028,
+      16.4374
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Venice|Split",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Venice|Split",
+     "from": "Venice",
+     "to": "Split",
+     "fromLatLon": [
+      45.4622,
+      12.2797
+     ],
+     "toLatLon": [
+      43.5028,
+      16.4374
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Dubrovnik|Kotor",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Dubrovnik|Kotor",
+     "from": "Dubrovnik",
+     "to": "Kotor",
+     "fromLatLon": [
+      42.6612,
+      18.0864
+     ],
+     "toLatLon": [
+      42.4259,
+      18.7665
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Corfu|Katakolon",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Corfu|Katakolon",
+     "from": "Corfu",
+     "to": "Katakolon",
+     "fromLatLon": [
+      39.6323,
+      19.9035
+     ],
+     "toLatLon": [
+      37.649,
+      21.321
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Kusadasi|Istanbul",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Kusadasi|Istanbul",
+     "from": "Kusadasi",
+     "to": "Istanbul",
+     "fromLatLon": [
+      37.8653,
+      27.2525
+     ],
+     "toLatLon": [
+      41.0222,
+      28.9761
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Genoa|La Spezia",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Genoa|La Spezia",
+     "from": "Genoa",
+     "to": "La Spezia",
+     "fromLatLon": [
+      44.4163,
+      8.91865
+     ],
+     "toLatLon": [
+      44.1039,
+      9.8366
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Savona|Barcelona",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Savona|Barcelona",
+     "from": "Savona",
+     "to": "Barcelona",
+     "fromLatLon": [
+      44.3128,
+      8.49377
+     ],
+     "toLatLon": [
+      41.3601,
+      2.18003
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Livorno (Florence/Pisa)|Ajaccio",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Livorno (Florence/Pisa)|Ajaccio",
+     "from": "Livorno (Florence/Pisa)",
+     "to": "Ajaccio",
+     "fromLatLon": [
+      43.5496,
+      10.2994
+     ],
+     "toLatLon": [
+      41.9259,
+      8.73688
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Villefranche-sur-Mer|Livorno (Florence/Pisa)",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Villefranche-sur-Mer|Livorno (Florence/Pisa)",
+     "from": "Villefranche-sur-Mer",
+     "to": "Livorno (Florence/Pisa)",
+     "fromLatLon": [
+      43.6962,
+      7.30851
+     ],
+     "toLatLon": [
+      43.5496,
+      10.2994
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Málaga|Cartagena Spain",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Málaga|Cartagena Spain",
+     "from": "Málaga",
+     "to": "Cartagena Spain",
+     "fromLatLon": [
+      36.7136,
+      -4.42094
+     ],
+     "toLatLon": [
+      37.5849,
+      -0.9823
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mediterranean:Lisbon|Funchal",
+   "region": "mediterranean",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Lisbon|Funchal",
+     "from": "Lisbon",
+     "to": "Funchal",
+     "fromLatLon": [
+      38.7089,
+      -9.12859
+     ],
+     "toLatLon": [
+      32.6428,
+      -16.9172
+     ]
+    }
+   ]
+  },
+  {
+   "id": "northern-europe:Southampton|Le Havre (Paris)",
+   "region": "northern-europe",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Southampton|Le Havre (Paris)",
+     "from": "Southampton",
+     "to": "Le Havre (Paris)",
+     "fromLatLon": [
+      50.8938,
+      -1.41027
+     ],
+     "toLatLon": [
+      49.4818,
+      0.11243
+     ]
+    }
+   ]
+  },
+  {
+   "id": "northern-europe:Kiel|Copenhagen",
+   "region": "northern-europe",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Kiel|Copenhagen",
+     "from": "Kiel",
+     "to": "Copenhagen",
+     "fromLatLon": [
+      54.3217,
+      10.1444
+     ],
+     "toLatLon": [
+      55.6818,
+      12.5985
+     ]
+    }
+   ]
+  },
+  {
+   "id": "northern-europe:Warnemünde (Rostock)|Tallinn",
+   "region": "northern-europe",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Warnemünde (Rostock)|Tallinn",
+     "from": "Warnemünde (Rostock)",
+     "to": "Tallinn",
+     "fromLatLon": [
+      54.1822,
+      12.0898
+     ],
+     "toLatLon": [
+      59.4421,
+      24.7507
+     ]
+    }
+   ]
+  },
+  {
+   "id": "northern-europe:Tallinn|Helsinki",
+   "region": "northern-europe",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Tallinn|Helsinki",
+     "from": "Tallinn",
+     "to": "Helsinki",
+     "fromLatLon": [
+      59.4421,
+      24.7507
+     ],
+     "toLatLon": [
+      60.1675,
+      24.9561
+     ]
+    }
+   ]
+  },
+  {
+   "id": "northern-europe:Helsinki|Stockholm",
+   "region": "northern-europe",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Helsinki|Stockholm",
+     "from": "Helsinki",
+     "to": "Stockholm",
+     "fromLatLon": [
+      60.1675,
+      24.9561
+     ],
+     "toLatLon": [
+      59.3303,
+      18.0782
+     ]
+    }
+   ]
+  },
+  {
+   "id": "northern-europe:Southampton|Kirkwall",
+   "region": "northern-europe",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Southampton|Kirkwall",
+     "from": "Southampton",
+     "to": "Kirkwall",
+     "fromLatLon": [
+      50.8938,
+      -1.41027
+     ],
+     "toLatLon": [
+      58.9886,
+      -2.96484
+     ]
+    }
+   ]
+  },
+  {
+   "id": "northern-europe:Kirkwall|Reykjavik",
+   "region": "northern-europe",
+   "legs": 0,
+   "pairs": [
+    {
+     "key": "Kirkwall|Reykjavik",
+     "from": "Kirkwall",
+     "to": "Reykjavik",
+     "fromLatLon": [
+      58.9886,
+      -2.96484
+     ],
+     "toLatLon": [
+      64.1538,
+      -21.9393
+     ]
+    }
+   ]
+  }
+ ]
+}
