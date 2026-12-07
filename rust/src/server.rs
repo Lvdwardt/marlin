@@ -104,7 +104,7 @@ struct GeoJsonCollection {
 
 /// Land-constrained Chaikin corner-cutting with adaptive smoothing.
 /// Uses the bbox fast-path for open-ocean segments — zero sampling cost.
-fn chaikin_smooth(
+pub(crate) fn chaikin_smooth(
     path: &[[f64; 2]],
     iterations: usize,
     classifier: &LandClassifier,
