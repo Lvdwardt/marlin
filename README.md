@@ -42,7 +42,7 @@ Open http://localhost:3001/viewer to visualize routes.
 ### `GET /route?from=lon,lat&to=lon,lat`
 
 Find a route between two points. Optional `penalty` (default 5.0) is the cost
-multiplier for edges in the tightest coastal cells (depth ratio above 0.8);
+multiplier for edges in the tightest coastal cells (depth ratio above 0.9);
 higher values keep routes off the coast in narrow water without pushing them
 offshore around every headland.
 

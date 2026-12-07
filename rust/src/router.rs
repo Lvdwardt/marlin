@@ -284,7 +284,7 @@ pub fn haversine_km(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
 
 /// Depth ratio below which an edge costs its plain length. Only the tightest
 /// coastal cells pay the penalty, so routes stop bowing offshore around every cape.
-pub const COASTAL_THRESHOLD: f32 = 0.8;
+pub const COASTAL_THRESHOLD: f32 = 0.9;
 
 /// Quadratic coastal penalty: open water and wide coastal cells cost their
 /// length, the tightest cells near land cost up to `coastal_penalty` times it.
