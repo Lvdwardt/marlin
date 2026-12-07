@@ -9,66 +9,55 @@
 //! per segment crossed on the way to it. Outside the zone it also holds the
 //! convex hull of every islet the simplified set drops, as extra land.
 
-use rstar::{RTree, RTreeObject, AABB};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufReader, BufWriter, Read, Write};
 
 /// Grid cell size in degrees, about 3.5km.
 pub const CELL_DEG: f64 = 1.0 / 32.0;
-const COLS: i64 = 360 * 32;
-const ROWS: i64 = 180 * 32;
+const COARSE_COLS: usize = 360;
+const COARSE_ROWS: usize = 180;
+const SUB: usize = 32;
+const COLS: i64 = (COARSE_COLS * SUB) as i64;
+const ROWS: i64 = (COARSE_ROWS * SUB) as i64;
 const SCALE: f64 = 1e7;
 const MAGIC: u64 = 0x3154_4544_4C52_414D;
 /// A stretch of a segment as `(t0, t1)` fractions of the way along it.
 pub type Run = (f64, f64);
 const VERSION: u32 = 2;
 
+const DETAIL_NONE: i32 = -1;
+const DETAIL_WATER: i32 = -2;
+const DETAIL_LAND: i32 = -3;
+
+const ISLET_SUB: usize = 8;
+const ISLET_STEP: f64 = 1.0 / ISLET_SUB as f64;
+const ISLET_COLS: usize = COARSE_COLS * ISLET_SUB;
+const ISLET_ROWS: usize = COARSE_ROWS * ISLET_SUB;
+
 pub struct DetailLand {
-    keys: Vec<u32>,
+    cell_count: usize,
     center_land: Vec<bool>,
     starts: Vec<u32>,
     refs: Vec<u32>,
     segs: Vec<[i32; 4]>,
-    coarse: Vec<bool>,
-    islets: Vec<Vec<[f64; 2]>>,
-    islet_tree: RTree<IsletBox>,
-}
-
-struct IsletBox {
-    i: usize,
-    env: AABB<[f64; 2]>,
-}
-
-impl RTreeObject for IsletBox {
-    type Envelope = AABB<[f64; 2]>;
-    fn envelope(&self) -> Self::Envelope {
-        self.env
-    }
-}
-
-fn islet_tree(islets: &[Vec<[f64; 2]>]) -> RTree<IsletBox> {
-    RTree::bulk_load(
-        islets
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-                for p in r {
-                    lo = [lo[0].min(p[0]), lo[1].min(p[1])];
-                    hi = [hi[0].max(p[0]), hi[1].max(p[1])];
-                }
-                IsletBox { i, env: AABB::from_corners(lo, hi) }
-            })
-            .collect(),
-    )
+    coarse_tile: Vec<i32>,
+    fine_code: Vec<i32>,
+    islet_count: usize,
+    islet_starts: Vec<u32>,
+    islet_pts: Vec<[i32; 2]>,
+    islet_bbox: Vec<[i32; 4]>,
+    islet_coarse: Vec<i32>,
+    islet_fine: Vec<i32>,
+    islet_bucket_starts: Vec<u32>,
+    islet_ids: Vec<u32>,
 }
 
 fn cross(o: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 }
 
-/// Convex hull of `points`, closed, counter-clockwise.
 fn convex_hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut p: Vec<[f64; 2]> = points.to_vec();
     p.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -95,11 +84,19 @@ fn convex_hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     lower
 }
 
-fn in_ring(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
+#[inline]
+fn unpack_pt(p: [i32; 2]) -> [f64; 2] {
+    [p[0] as f64 / SCALE, p[1] as f64 / SCALE]
+}
+
+fn in_ring_i32(ring: &[[i32; 2]], p: [f64; 2]) -> bool {
     let mut inside = false;
     for w in ring.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+        let a = unpack_pt(w[0]);
+        let b = unpack_pt(w[1]);
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
             inside = !inside;
         }
     }
@@ -120,18 +117,30 @@ fn key_of(lon: f64, lat: f64) -> Option<u32> {
     ((0..COLS).contains(&col) && (0..ROWS).contains(&row)).then(|| (row * COLS + col) as u32)
 }
 
-fn coarse_of(lon: f64, lat: f64) -> Option<usize> {
-    let col = (lon + 180.0).floor() as i64;
-    let row = (lat + 90.0).floor() as i64;
-    ((0..360).contains(&col) && (0..180).contains(&row)).then(|| (row * 360 + col) as usize)
-}
-
 fn center_of(key: u32) -> [f64; 2] {
     let (row, col) = ((key as i64) / COLS, (key as i64) % COLS);
     [
         -180.0 + (col as f64 + 0.5) * CELL_DEG,
         -90.0 + (row as f64 + 0.5) * CELL_DEG,
     ]
+}
+
+#[inline]
+fn center_of_rc(fc: usize, fr: usize) -> [f64; 2] {
+    [
+        -180.0 + (fc as f64 + 0.5) * CELL_DEG,
+        -90.0 + (fr as f64 + 0.5) * CELL_DEG,
+    ]
+}
+
+#[inline]
+fn to_i32_lo(v: f64) -> i32 {
+    (v.clamp(-190.0, 190.0) * SCALE).floor() as i32 - 2
+}
+
+#[inline]
+fn to_i32_hi(v: f64) -> i32 {
+    (v.clamp(-190.0, 190.0) * SCALE).ceil() as i32 + 2
 }
 
 #[inline]
@@ -147,8 +156,20 @@ fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
     [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
 }
 
-/// The parameter values where `a`→`b` crosses a grid line of spacing `step`,
-/// as consecutive `(t0, t1)` pieces covering [0, 1].
+#[inline]
+fn push_run(out: &mut Vec<Run>, s: f64, e: f64) {
+    if e <= s {
+        return;
+    }
+    if let Some(last) = out.last_mut()
+        && s <= last.1 + 1e-12
+    {
+        last.1 = last.1.max(e);
+        return;
+    }
+    out.push((s, e));
+}
+
 fn grid_pieces(a: [f64; 2], b: [f64; 2], step: f64, origin: [f64; 2]) -> Vec<(f64, f64)> {
     let mut ts = vec![0.0, 1.0];
     for axis in 0..2 {
@@ -170,6 +191,9 @@ fn grid_pieces(a: [f64; 2], b: [f64; 2], step: f64, origin: [f64; 2]) -> Vec<(f6
 
 /// Adjacent or overlapping `(t0, t1)` intervals merged, in order.
 pub fn merge(mut runs: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    if runs.len() <= 1 {
+        return runs;
+    }
     runs.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(runs.len());
     for (s, e) in runs {
@@ -183,8 +207,7 @@ pub fn merge(mut runs: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 
 impl DetailLand {
     pub fn load(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut buf = Vec::new();
-        BufReader::new(fs::File::open(path)?).read_to_end(&mut buf)?;
+        let buf = fs::read(path)?;
         let mut at = 0usize;
         let mut take = |n: usize| -> Result<&[u8], Box<dyn std::error::Error>> {
             let s = buf.get(at..at + n).ok_or("truncated detail file")?;
@@ -206,159 +229,552 @@ impl DetailLand {
         let center_land: Vec<bool> = take(n_keys)?.iter().map(|&b| b != 0).collect();
         let starts: Vec<u32> = take((n_keys + 1) * 4)?.chunks_exact(4).map(u32_at).collect();
         let refs: Vec<u32> = take(n_refs * 4)?.chunks_exact(4).map(u32_at).collect();
-        let segs: Vec<[i32; 4]> = take(n_segs * 16)?
-            .chunks_exact(16)
+        let segs_raw = take(n_segs * 16)?;
+        let segs: Vec<[i32; 4]> = segs_raw
+            .par_chunks_exact(16)
             .map(|c| {
-                let v = |i: usize| i32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap());
-                [v(0), v(1), v(2), v(3)]
+                [
+                    i32::from_le_bytes(c[0..4].try_into().unwrap()),
+                    i32::from_le_bytes(c[4..8].try_into().unwrap()),
+                    i32::from_le_bytes(c[8..12].try_into().unwrap()),
+                    i32::from_le_bytes(c[12..16].try_into().unwrap()),
+                ]
             })
             .collect();
         let n_islets = u64_at(take(8)?) as usize;
         let sizes: Vec<u32> = take(n_islets * 4)?.chunks_exact(4).map(u32_at).collect();
-        let mut islets = Vec::with_capacity(n_islets);
-        for n in sizes {
-            let pts = take(n as usize * 8)?
-                .chunks_exact(8)
-                .map(|c| {
-                    let v = |i: usize| i32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap()) as f64 / SCALE;
-                    [v(0), v(1)]
-                })
-                .collect();
-            islets.push(pts);
-        }
-        let mut coarse = vec![false; 360 * 180];
+        let total_pts: usize = sizes.iter().map(|&n| n as usize).sum();
+        let pts_raw = take(total_pts * 8)?;
+        let islet_pts: Vec<[i32; 2]> = pts_raw
+            .par_chunks_exact(8)
+            .map(|c| {
+                [
+                    i32::from_le_bytes(c[0..4].try_into().unwrap()),
+                    i32::from_le_bytes(c[4..8].try_into().unwrap()),
+                ]
+            })
+            .collect();
+        drop(buf);
+
+        let mut coarse_tile = vec![-1i32; COARSE_COLS * COARSE_ROWS];
+        let mut n_tiles = 0i32;
         for &k in &keys {
-            let c = center_of(k);
-            if let Some(i) = coarse_of(c[0], c[1]) {
-                coarse[i] = true;
+            let fr = (k as usize) / (COLS as usize);
+            let fc = (k as usize) % (COLS as usize);
+            let ci = (fr / SUB) * COARSE_COLS + (fc / SUB);
+            if coarse_tile[ci] < 0 {
+                coarse_tile[ci] = n_tiles;
+                n_tiles += 1;
             }
         }
-        let islet_tree = islet_tree(&islets);
-        Ok(DetailLand { keys, center_land, starts, refs, segs, coarse, islets, islet_tree })
+        let mut fine_code = vec![DETAIL_NONE; n_tiles as usize * SUB * SUB];
+        for (i, &k) in keys.iter().enumerate() {
+            let fr = (k as usize) / (COLS as usize);
+            let fc = (k as usize) % (COLS as usize);
+            let tile = coarse_tile[(fr / SUB) * COARSE_COLS + (fc / SUB)] as usize;
+            let fidx = tile * (SUB * SUB) + (fr % SUB) * SUB + (fc % SUB);
+            fine_code[fidx] = if starts[i] == starts[i + 1] {
+                if center_land[i] { DETAIL_LAND } else { DETAIL_WATER }
+            } else {
+                i as i32
+            };
+        }
+        drop(keys);
+
+        let mut islet_starts = Vec::with_capacity(n_islets + 1);
+        let mut islet_bbox = Vec::with_capacity(n_islets);
+        let mut islet_pairs: Vec<(u32, u32)> = Vec::with_capacity(n_islets * 2);
+        let mut cur = 0u32;
+        for (id, &sz) in sizes.iter().enumerate() {
+            islet_starts.push(cur);
+            let end = cur + sz;
+            let pts = &islet_pts[cur as usize..end as usize];
+            let (mut lo_x, mut lo_y) = (i32::MAX, i32::MAX);
+            let (mut hi_x, mut hi_y) = (i32::MIN, i32::MIN);
+            for p in pts {
+                if p[0] < lo_x { lo_x = p[0]; }
+                if p[0] > hi_x { hi_x = p[0]; }
+                if p[1] < lo_y { lo_y = p[1]; }
+                if p[1] > hi_y { hi_y = p[1]; }
+            }
+            islet_bbox.push([lo_x, lo_y, hi_x, hi_y]);
+            if !pts.is_empty() {
+                let c0 = (((lo_x as f64 / SCALE - 1e-7 + 180.0) / ISLET_STEP).floor() as i64)
+                    .clamp(0, ISLET_COLS as i64 - 1) as usize;
+                let c1 = (((hi_x as f64 / SCALE + 1e-7 + 180.0) / ISLET_STEP).floor() as i64)
+                    .clamp(0, ISLET_COLS as i64 - 1) as usize;
+                let r0 = (((lo_y as f64 / SCALE - 1e-7 + 90.0) / ISLET_STEP).floor() as i64)
+                    .clamp(0, ISLET_ROWS as i64 - 1) as usize;
+                let r1 = (((hi_y as f64 / SCALE + 1e-7 + 90.0) / ISLET_STEP).floor() as i64)
+                    .clamp(0, ISLET_ROWS as i64 - 1) as usize;
+                for r in r0..=r1 {
+                    for c in c0..=c1 {
+                        islet_pairs.push(((r * ISLET_COLS + c) as u32, id as u32));
+                    }
+                }
+            }
+            cur = end;
+        }
+        islet_starts.push(cur);
+
+        islet_pairs.par_sort_unstable();
+        let mut islet_coarse = vec![-1i32; COARSE_COLS * COARSE_ROWS];
+        let mut n_itiles = 0i32;
+        let mut prev_k = u32::MAX;
+        for &(k, _) in &islet_pairs {
+            if k != prev_k {
+                prev_k = k;
+                let fr = k as usize / ISLET_COLS;
+                let fc = k as usize % ISLET_COLS;
+                let ci = (fr / ISLET_SUB) * COARSE_COLS + (fc / ISLET_SUB);
+                if islet_coarse[ci] < 0 {
+                    islet_coarse[ci] = n_itiles;
+                    n_itiles += 1;
+                }
+            }
+        }
+        let mut islet_fine = vec![-1i32; n_itiles as usize * ISLET_SUB * ISLET_SUB];
+        let mut islet_bucket_starts = Vec::new();
+        let mut islet_ids = Vec::with_capacity(islet_pairs.len());
+        let mut pi = 0usize;
+        while pi < islet_pairs.len() {
+            let k = islet_pairs[pi].0;
+            let fr = k as usize / ISLET_COLS;
+            let fc = k as usize % ISLET_COLS;
+            let tile = islet_coarse[(fr / ISLET_SUB) * COARSE_COLS + (fc / ISLET_SUB)] as usize;
+            let fidx = tile * (ISLET_SUB * ISLET_SUB) + (fr % ISLET_SUB) * ISLET_SUB + (fc % ISLET_SUB);
+            islet_fine[fidx] = islet_bucket_starts.len() as i32;
+            islet_bucket_starts.push(islet_ids.len() as u32);
+            while pi < islet_pairs.len() && islet_pairs[pi].0 == k {
+                islet_ids.push(islet_pairs[pi].1);
+                pi += 1;
+            }
+        }
+        islet_bucket_starts.push(islet_ids.len() as u32);
+
+        Ok(DetailLand {
+            cell_count: n_keys,
+            center_land,
+            starts,
+            refs,
+            segs,
+            coarse_tile,
+            fine_code,
+            islet_count: n_islets,
+            islet_starts,
+            islet_pts,
+            islet_bbox,
+            islet_coarse,
+            islet_fine,
+            islet_bucket_starts,
+            islet_ids,
+        })
     }
 
     pub fn islet_count(&self) -> usize {
-        self.islets.len()
+        self.islet_count
+    }
+
+    #[inline]
+    fn cell_code(&self, fc: usize, fr: usize) -> i32 {
+        let tile = self.coarse_tile[(fr / SUB) * COARSE_COLS + (fc / SUB)];
+        if tile < 0 {
+            return DETAIL_NONE;
+        }
+        self.fine_code[tile as usize * (SUB * SUB) + (fr % SUB) * SUB + (fc % SUB)]
+    }
+
+    #[inline]
+    fn islet_bucket(&self, fc: usize, fr: usize) -> i32 {
+        let tile = self.islet_coarse[(fr / ISLET_SUB) * COARSE_COLS + (fc / ISLET_SUB)];
+        if tile < 0 {
+            return -1;
+        }
+        self.islet_fine[tile as usize * (ISLET_SUB * ISLET_SUB) + (fr % ISLET_SUB) * ISLET_SUB + (fc % ISLET_SUB)]
+    }
+
+    pub(crate) fn has_any_at_eighth(&self, fc: usize, fr: usize) -> bool {
+        if self.islet_bucket(fc, fr) >= 0 {
+            return true;
+        }
+        let tile = self.coarse_tile[(fr / ISLET_SUB) * COARSE_COLS + (fc / ISLET_SUB)];
+        if tile < 0 {
+            return false;
+        }
+        let base = tile as usize * (SUB * SUB);
+        let sr0 = (fr % ISLET_SUB) * 4;
+        let sc0 = (fc % ISLET_SUB) * 4;
+        for dr in 0..4 {
+            let row = base + (sr0 + dr) * SUB + sc0;
+            if self.fine_code[row] != DETAIL_NONE
+                || self.fine_code[row + 1] != DETAIL_NONE
+                || self.fine_code[row + 2] != DETAIL_NONE
+                || self.fine_code[row + 3] != DETAIL_NONE
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// True if the point lies in the hull of an islet outside the detail zone.
     pub fn in_islet(&self, lon: f64, lat: f64) -> bool {
-        self.islet_tree
-            .locate_in_envelope_intersecting(&AABB::from_point([lon, lat]))
-            .any(|b| in_ring(&self.islets[b.i], [lon, lat]))
+        let fc = ((lon + 180.0) / ISLET_STEP).floor() as i64;
+        let fr = ((lat + 90.0) / ISLET_STEP).floor() as i64;
+        if !(0..ISLET_COLS as i64).contains(&fc) || !(0..ISLET_ROWS as i64).contains(&fr) {
+            return false;
+        }
+        let bucket = self.islet_bucket(fc as usize, fr as usize);
+        if bucket < 0 {
+            return false;
+        }
+        let b = bucket as usize;
+        let px_lo = to_i32_lo(lon);
+        let px_hi = to_i32_hi(lon);
+        let py_lo = to_i32_lo(lat);
+        let py_hi = to_i32_hi(lat);
+        for &id in &self.islet_ids[self.islet_bucket_starts[b] as usize..self.islet_bucket_starts[b + 1] as usize] {
+            let bb = &self.islet_bbox[id as usize];
+            if bb[2] < px_lo || bb[0] > px_hi || bb[3] < py_lo || bb[1] > py_hi {
+                continue;
+            }
+            let ring = &self.islet_pts[self.islet_starts[id as usize] as usize..self.islet_starts[id as usize + 1] as usize];
+            if in_ring_i32(ring, [lon, lat]) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn has_islet_land(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        let mut hit = false;
+        let mut xs: Vec<f64> = Vec::new();
+        let ax_lo = to_i32_lo(a[0]);
+        let ax_hi = to_i32_hi(a[0]);
+        let ay_lo = to_i32_lo(a[1]);
+        let ay_hi = to_i32_hi(a[1]);
+        crate::land::walk_grid(a, b, 1.0, COARSE_COLS as i64, COARSE_ROWS as i64, |cc, cr, c0, c1| {
+            if self.islet_coarse[cr * COARSE_COLS + cc] < 0 {
+                return true;
+            }
+            let ca = lerp(a, b, c0);
+            let cb = lerp(a, b, c1);
+            let c_span = c1 - c0;
+            crate::land::walk_grid(ca, cb, ISLET_STEP, ISLET_COLS as i64, ISLET_ROWS as i64, |fc, fr, f0, f1| {
+                let bucket = self.islet_bucket(fc, fr);
+                if bucket < 0 {
+                    return true;
+                }
+                let t0 = c0 + f0 * c_span;
+                let t1 = c0 + f1 * c_span;
+                let p0 = lerp(a, b, t0);
+                let p1 = lerp(a, b, t1);
+                let s_lo_x = to_i32_lo(p0[0].min(p1[0]));
+                let s_hi_x = to_i32_hi(p0[0].max(p1[0]));
+                let s_lo_y = to_i32_lo(p0[1].min(p1[1]));
+                let s_hi_y = to_i32_hi(p0[1].max(p1[1]));
+                let bi = bucket as usize;
+                for &id in &self.islet_ids[self.islet_bucket_starts[bi] as usize..self.islet_bucket_starts[bi + 1] as usize] {
+                    let bb = &self.islet_bbox[id as usize];
+                    if bb[2] < s_lo_x || bb[0] > s_hi_x || bb[3] < s_lo_y || bb[1] > s_hi_y {
+                        continue;
+                    }
+                    let ring = &self.islet_pts[self.islet_starts[id as usize] as usize..self.islet_starts[id as usize + 1] as usize];
+                    xs.clear();
+                    for w in ring.windows(2) {
+                        if let Some(t) = crate::land::crossing(a, b, unpack_pt(w[0]), unpack_pt(w[1])) {
+                            xs.push(t);
+                        }
+                    }
+                    let a_in = !(bb[2] < ax_lo || bb[0] > ax_hi || bb[3] < ay_lo || bb[1] > ay_hi)
+                        && in_ring_i32(ring, a);
+                    if xs.is_empty() {
+                        if a_in {
+                            hit = true;
+                            return false;
+                        }
+                        continue;
+                    }
+                    xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+                    let mut on_land = a_in;
+                    let mut start = 0.0;
+                    for &t in &xs {
+                        if on_land && t > start {
+                            hit = true;
+                            return false;
+                        }
+                        on_land = !on_land;
+                        start = t;
+                    }
+                    if on_land && 1.0 > start {
+                        hit = true;
+                        return false;
+                    }
+                }
+                true
+            });
+            !hit
+        });
+        hit
     }
 
     /// The stretches of planar `a`→`b` inside an islet hull, merged.
     pub fn islet_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<Run> {
-        let env = AABB::from_corners([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
         let mut out = Vec::new();
-        for bx in self.islet_tree.locate_in_envelope_intersecting(&env) {
-            let ring = &self.islets[bx.i];
-            let mut xs: Vec<f64> = ring
-                .windows(2)
-                .filter_map(|w| crate::land::crossing(a, b, w[0], w[1]))
-                .collect();
-            xs.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-            let mut on_land = in_ring(ring, a);
-            let mut start = 0.0;
-            for t in xs.into_iter().chain(std::iter::once(1.0)) {
-                if on_land && t > start {
-                    out.push((start, t));
-                }
-                on_land = !on_land;
-                start = t;
+        let mut xs: Vec<f64> = Vec::new();
+        let ax_lo = to_i32_lo(a[0]);
+        let ax_hi = to_i32_hi(a[0]);
+        let ay_lo = to_i32_lo(a[1]);
+        let ay_hi = to_i32_hi(a[1]);
+        crate::land::walk_grid(a, b, 1.0, COARSE_COLS as i64, COARSE_ROWS as i64, |cc, cr, c0, c1| {
+            if self.islet_coarse[cr * COARSE_COLS + cc] < 0 {
+                return true;
             }
-        }
+            let ca = lerp(a, b, c0);
+            let cb = lerp(a, b, c1);
+            let c_span = c1 - c0;
+            crate::land::walk_grid(ca, cb, ISLET_STEP, ISLET_COLS as i64, ISLET_ROWS as i64, |fc, fr, f0, f1| {
+                let bucket = self.islet_bucket(fc, fr);
+                if bucket < 0 {
+                    return true;
+                }
+                let t0 = c0 + f0 * c_span;
+                let t1 = c0 + f1 * c_span;
+                let p0 = lerp(a, b, t0);
+                let p1 = lerp(a, b, t1);
+                let s_lo_x = to_i32_lo(p0[0].min(p1[0]));
+                let s_hi_x = to_i32_hi(p0[0].max(p1[0]));
+                let s_lo_y = to_i32_lo(p0[1].min(p1[1]));
+                let s_hi_y = to_i32_hi(p0[1].max(p1[1]));
+                let bi = bucket as usize;
+                for &id in &self.islet_ids[self.islet_bucket_starts[bi] as usize..self.islet_bucket_starts[bi + 1] as usize] {
+                    let bb = &self.islet_bbox[id as usize];
+                    if bb[2] < s_lo_x || bb[0] > s_hi_x || bb[3] < s_lo_y || bb[1] > s_hi_y {
+                        continue;
+                    }
+                    let ring = &self.islet_pts[self.islet_starts[id as usize] as usize..self.islet_starts[id as usize + 1] as usize];
+                    xs.clear();
+                    for w in ring.windows(2) {
+                        if let Some(t) = crate::land::crossing(a, b, unpack_pt(w[0]), unpack_pt(w[1])) {
+                            xs.push(t);
+                        }
+                    }
+                    let a_in = !(bb[2] < ax_lo || bb[0] > ax_hi || bb[3] < ay_lo || bb[1] > ay_hi)
+                        && in_ring_i32(ring, a);
+                    if xs.is_empty() {
+                        if a_in {
+                            out.push((0.0, 1.0));
+                        }
+                        continue;
+                    }
+                    xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+                    let mut on_land = a_in;
+                    let mut start = 0.0;
+                    for &t in &xs {
+                        if on_land && t > start {
+                            out.push((start, t));
+                        }
+                        on_land = !on_land;
+                        start = t;
+                    }
+                    if on_land && 1.0 > start {
+                        out.push((start, 1.0));
+                    }
+                }
+                true
+            });
+            true
+        });
         merge(out)
     }
 
     pub fn cell_count(&self) -> usize {
-        self.keys.len()
+        self.cell_count
     }
 
     pub fn segment_count(&self) -> usize {
         self.segs.len()
     }
 
-    fn lookup(&self, key: u32) -> Option<usize> {
-        self.keys.binary_search(&key).ok()
-    }
-
-    fn cell_segs(&self, i: usize) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + '_ {
-        self.refs[self.starts[i] as usize..self.starts[i + 1] as usize]
-            .iter()
-            .map(|&s| unpack(&self.segs[s as usize]))
-    }
-
-    fn state_in(&self, i: usize, p: [f64; 2]) -> bool {
-        let c = center_of(self.keys[i]);
-        let flips = self
-            .cell_segs(i)
-            .filter(|(r0, r1)| crate::land::crossing(c, p, *r0, *r1).is_some())
-            .count();
-        self.center_land[i] ^ (flips % 2 == 1)
+    fn state_in(&self, i: usize, fc: usize, fr: usize, p: [f64; 2]) -> bool {
+        let c = center_of_rc(fc, fr);
+        let lo_x = to_i32_lo(c[0].min(p[0]));
+        let hi_x = to_i32_hi(c[0].max(p[0]));
+        let lo_y = to_i32_lo(c[1].min(p[1]));
+        let hi_y = to_i32_hi(c[1].max(p[1]));
+        let mut flips = 0u32;
+        for &r in &self.refs[self.starts[i] as usize..self.starts[i + 1] as usize] {
+            let s = &self.segs[r as usize];
+            let (sx0, sx1) = if s[0] < s[2] { (s[0], s[2]) } else { (s[2], s[0]) };
+            let (sy0, sy1) = if s[1] < s[3] { (s[1], s[3]) } else { (s[3], s[1]) };
+            if sx1 >= lo_x && sx0 <= hi_x && sy1 >= lo_y && sy0 <= hi_y {
+                let (r0, r1) = unpack(s);
+                if crate::land::crossing(c, p, r0, r1).is_some() {
+                    flips += 1;
+                }
+            }
+        }
+        self.center_land[i] ^ (flips & 1 == 1)
     }
 
     /// Land or water at a point inside the detail zone, `None` outside it.
     /// Longitude must be in [-180, 180).
     pub fn contains(&self, lon: f64, lat: f64) -> Option<bool> {
-        let i = self.lookup(key_of(lon, lat)?)?;
-        Some(self.state_in(i, [lon, lat]))
+        let fc = ((lon + 180.0) / CELL_DEG).floor() as i64;
+        let fr = ((lat + 90.0) / CELL_DEG).floor() as i64;
+        if !(0..COLS).contains(&fc) || !(0..ROWS).contains(&fr) {
+            return None;
+        }
+        let code = self.cell_code(fc as usize, fr as usize);
+        match code {
+            DETAIL_NONE => None,
+            DETAIL_WATER => Some(false),
+            DETAIL_LAND => Some(true),
+            i => Some(self.state_in(i as usize, fc as usize, fr as usize, [lon, lat])),
+        }
     }
 
     /// True if any part of `a`→`b` (planar, longitudes in [-180, 180]) lies in
     /// the detail zone.
     pub fn touches(&self, a: [f64; 2], b: [f64; 2]) -> bool {
-        !self.coarse_pieces(a, b).is_empty()
+        let mut hit = false;
+        crate::land::walk_grid(a, b, 1.0, COARSE_COLS as i64, COARSE_ROWS as i64, |cc, cr, _, _| {
+            if self.coarse_tile[cr * COARSE_COLS + cc] >= 0 {
+                hit = true;
+                return false;
+            }
+            true
+        });
+        hit
     }
 
-    fn coarse_pieces(&self, a: [f64; 2], b: [f64; 2]) -> Vec<(f64, f64)> {
-        grid_pieces(a, b, 1.0, [-180.0, -90.0])
-            .into_iter()
-            .filter(|&(t0, t1)| {
-                let m = lerp(a, b, (t0 + t1) / 2.0);
-                coarse_of(m[0], m[1]).is_some_and(|i| self.coarse[i])
-            })
-            .collect()
-    }
-
-    /// The parts of `a`→`b` inside the detail zone, and the land runs within
-    /// them, both as merged `(t0, t1)` fractions of the segment.
-    pub fn runs(&self, a: [f64; 2], b: [f64; 2]) -> (Vec<Run>, Vec<Run>) {
-        let mut covered = Vec::new();
-        let mut land = Vec::new();
-        for (c0, c1) in self.coarse_pieces(a, b) {
-            let (ca, cb) = (lerp(a, b, c0), lerp(a, b, c1));
-            for (f0, f1) in grid_pieces(ca, cb, CELL_DEG, [-180.0, -90.0]) {
-                let (t0, t1) = (c0 + f0 * (c1 - c0), c0 + f1 * (c1 - c0));
-                let tm = (t0 + t1) / 2.0;
+    pub(crate) fn runs_into(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        t_range: (f64, f64),
+        covered: &mut Vec<Run>,
+        land: &mut Vec<Run>,
+        stop_on_land: bool,
+    ) -> bool {
+        let (t_base, t_span) = t_range;
+        let mut hit_land = false;
+        let mut xs: Vec<f64> = Vec::new();
+        crate::land::walk_grid(a, b, 1.0, COARSE_COLS as i64, COARSE_ROWS as i64, |cc, cr, c0, c1| {
+            if self.coarse_tile[cr * COARSE_COLS + cc] < 0 {
+                return true;
+            }
+            let ca = lerp(a, b, c0);
+            let cb = lerp(a, b, c1);
+            let c_span = c1 - c0;
+            crate::land::walk_grid(ca, cb, CELL_DEG, COLS, ROWS, |fc, fr, f0, f1| {
+                let code = self.cell_code(fc, fr);
+                if code == DETAIL_NONE {
+                    return true;
+                }
+                let t0 = c0 + f0 * c_span;
+                let t1 = c0 + f1 * c_span;
+                let gt0 = t_base + t0 * t_span;
+                let gt1 = t_base + t1 * t_span;
+                if code == DETAIL_WATER {
+                    push_run(covered, gt0, gt1);
+                    return true;
+                }
+                if code == DETAIL_LAND {
+                    if stop_on_land && gt1 > gt0 {
+                        hit_land = true;
+                        return false;
+                    }
+                    push_run(covered, gt0, gt1);
+                    push_run(land, gt0, gt1);
+                    return true;
+                }
+                push_run(covered, gt0, gt1);
+                let bi = code as usize;
+                let tm = (t0 + t1) * 0.5;
                 let m = lerp(a, b, tm);
-                let Some(i) = key_of(m[0], m[1]).and_then(|k| self.lookup(k)) else {
-                    continue;
-                };
-                covered.push((t0, t1));
-                let mut xs: Vec<f64> = self
-                    .cell_segs(i)
-                    .filter_map(|(r0, r1)| crate::land::crossing(a, b, r0, r1))
-                    .filter(|&t| t >= t0 && t < t1)
-                    .collect();
-                xs.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+                let p0 = lerp(a, b, t0);
+                let p1 = lerp(a, b, t1);
+                let c = center_of_rc(fc, fr);
+                let s_lo_x = to_i32_lo(p0[0].min(p1[0]));
+                let s_hi_x = to_i32_hi(p0[0].max(p1[0]));
+                let s_lo_y = to_i32_lo(p0[1].min(p1[1]));
+                let s_hi_y = to_i32_hi(p0[1].max(p1[1]));
+                let m_lo_x = to_i32_lo(c[0].min(m[0]));
+                let m_hi_x = to_i32_hi(c[0].max(m[0]));
+                let m_lo_y = to_i32_lo(c[1].min(m[1]));
+                let m_hi_y = to_i32_hi(c[1].max(m[1]));
+                xs.clear();
+                let mut flips = 0u32;
+                for &r in &self.refs[self.starts[bi] as usize..self.starts[bi + 1] as usize] {
+                    let s = &self.segs[r as usize];
+                    let (sx0, sx1) = if s[0] < s[2] { (s[0], s[2]) } else { (s[2], s[0]) };
+                    let (sy0, sy1) = if s[1] < s[3] { (s[1], s[3]) } else { (s[3], s[1]) };
+                    let hit_s = sx1 >= s_lo_x && sx0 <= s_hi_x && sy1 >= s_lo_y && sy0 <= s_hi_y;
+                    let hit_m = sx1 >= m_lo_x && sx0 <= m_hi_x && sy1 >= m_lo_y && sy0 <= m_hi_y;
+                    if !hit_s && !hit_m {
+                        continue;
+                    }
+                    let (r0, r1) = unpack(s);
+                    if hit_s
+                        && let Some(t) = crate::land::crossing(a, b, r0, r1)
+                        && t >= t0
+                        && t < t1
+                    {
+                        xs.push(t);
+                    }
+                    if hit_m && crate::land::crossing(c, m, r0, r1).is_some() {
+                        flips += 1;
+                    }
+                }
+                let mid_land = self.center_land[bi] ^ (flips & 1 == 1);
+                if xs.is_empty() {
+                    if mid_land {
+                        if stop_on_land && gt1 > gt0 {
+                            hit_land = true;
+                            return false;
+                        }
+                        push_run(land, gt0, gt1);
+                    }
+                    return true;
+                }
+                xs.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
                 let before_mid = xs.iter().filter(|&&x| x < tm).count();
-                let mut on_land = self.state_in(i, m) ^ (before_mid % 2 == 1);
+                let mut on_land = mid_land ^ (before_mid & 1 == 1);
                 let mut start = t0;
-                for x in xs {
+                for &x in &xs {
                     if on_land && x > start {
-                        land.push((start, x));
+                        if stop_on_land {
+                            hit_land = true;
+                            return false;
+                        }
+                        push_run(land, t_base + start * t_span, t_base + x * t_span);
                     }
                     on_land = !on_land;
                     start = x;
                 }
                 if on_land && t1 > start {
-                    land.push((start, t1));
+                    if stop_on_land {
+                        hit_land = true;
+                        return false;
+                    }
+                    push_run(land, t_base + start * t_span, t_base + t1 * t_span);
                 }
-            }
-        }
-        (merge(covered), merge(land))
+                true
+            });
+            !hit_land
+        });
+        hit_land
+    }
+
+    /// The parts of `a`→`b` inside the detail zone, and the land runs within
+    /// them, both as merged `(t0, t1)` fractions of the segment.
+    #[allow(dead_code)]
+    pub fn runs(&self, a: [f64; 2], b: [f64; 2]) -> (Vec<Run>, Vec<Run>) {
+        let mut covered = Vec::new();
+        let mut land = Vec::new();
+        self.runs_into(a, b, (0.0, 1.0), &mut covered, &mut land, false);
+        (covered, land)
     }
 
     /// Build the detail file from the OSM `land-polygons-split-4326` shapefile,
