@@ -113,6 +113,68 @@ const PORT_LINK_CANDIDATES: usize = 24;
 const MOLE_HOP_KM: f64 = 0.5;
 const MOLE_HOP_SEARCH_KM: f64 = 15.0;
 
+/// Densify every corridor centreline into a chain of nodes no more than this
+/// far apart, so the route can join it anywhere.
+const CHAIN_STEP_KM: f64 = 0.5;
+/// How many graph nodes each chain node links to, and how far it looks. Links
+/// are drawn as they are, so they must be clear at drawn width. An end with
+/// nothing in reach looks as far as a port does: open water past a corridor's
+/// mouth is coarsened into cells whose centres can be kilometres away.
+const CHAIN_LINKS: usize = 8;
+const CHAIN_LINK_KM: f64 = 3.0;
+
+/// Add each corridor centreline as a chain of nodes with plain-length edges,
+/// linked to the cells around it. A* then follows the centreline the corridor
+/// file traced instead of cutting corners across the carved band, whose cells
+/// on polygon land pay the full coastal penalty. Returns the nodes and edges
+/// added.
+fn inject_corridor_chains(
+    classifier: &LandClassifier,
+    flat_nodes: &mut Vec<f64>,
+    flat_edges: &mut Vec<f64>,
+    clear_neighbours: impl Fn([f64; 2], f64) -> Vec<(u32, [f64; 2])>,
+) -> (usize, usize) {
+    let (mut nodes_added, mut edges_added) = (0usize, 0usize);
+    let mut push_edge = |flat_edges: &mut Vec<f64>, a: usize, b: usize, km: f64| {
+        flat_edges.push(a as f64);
+        flat_edges.push(b as f64);
+        flat_edges.push((km * 10.0).round().max(1.0));
+        edges_added += 1;
+    };
+    for line in classifier.corridor_lines() {
+        let mut chain: Vec<(usize, [f64; 2])> = Vec::new();
+        for (i, w) in line.windows(2).enumerate() {
+            let km = haversine_km(w[0][0], w[0][1], w[1][0], w[1][1]);
+            let steps = ((km / CHAIN_STEP_KM).ceil() as usize).max(1);
+            let first = if i == 0 { 0 } else { 1 };
+            for k in first..=steps {
+                let t = k as f64 / steps as f64;
+                let p = [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t];
+                let id = flat_nodes.len() / 3;
+                flat_nodes.push((p[0] * 100000.0).round() / 100000.0);
+                flat_nodes.push((p[1] * 100000.0).round() / 100000.0);
+                flat_nodes.push(1.0);
+                nodes_added += 1;
+                if let Some(&(prev, q)) = chain.last() {
+                    push_edge(flat_edges, prev, id, haversine_km(q[0], q[1], p[0], p[1]));
+                }
+                chain.push((id, p));
+            }
+        }
+        let last = chain.len().saturating_sub(1);
+        for (i, &(id, p)) in chain.iter().enumerate() {
+            let mut links = clear_neighbours(p, CHAIN_LINK_KM);
+            if links.is_empty() && (i == 0 || i == last) {
+                links = clear_neighbours(p, PORT_LINK_MAX_KM);
+            }
+            for (n, q) in links {
+                push_edge(flat_edges, id, n as usize, haversine_km(p[0], p[1], q[0], q[1]));
+            }
+        }
+    }
+    (nodes_added, edges_added)
+}
+
 /// True if the straight line from a port to a water node stays in water once
 /// it has left the quay the port sits on. The same test the router uses, so a
 /// link that exists in the graph is one the router will actually accept.
@@ -131,12 +193,15 @@ pub fn build_graph(
 ) -> GraphOutput {
     let t0 = Instant::now();
 
-    // Create nodes from centroids
-    let nodes: Vec<GNode> = leaves.iter().map(|l| GNode {
-        lon: (l.min_lon + l.max_lon) / 2.0,
-        lat: (l.min_lat + l.max_lat) / 2.0,
-        depth: l.depth,
-    }).collect();
+    let deepest = leaves.iter().map(|l| l.depth).max().unwrap_or(0);
+    let nodes: Vec<GNode> = {
+        use rayon::prelude::*;
+        leaves.par_iter().map(|l| {
+            let (lon, lat) = ((l.min_lon + l.max_lon) / 2.0, (l.min_lat + l.max_lat) / 2.0);
+            let depth = if classifier.carved_only(lon, lat) { deepest } else { l.depth };
+            GNode { lon, lat, depth }
+        }).collect()
+    };
 
     println!("  {} water nodes", nodes.len());
 
@@ -343,6 +408,20 @@ pub fn build_graph(
 
         println!("    {} — {} waypoints injected", canal.name, wp.len());
     }
+
+    let (chain_nodes, chain_edges) = inject_corridor_chains(
+        classifier,
+        &mut flat_nodes,
+        &mut flat_edges,
+        |p: [f64; 2], reach: f64| node_tree
+            .nearest_neighbor_iter(&p)
+            .map(|n| (n.id, [n.lon, n.lat]))
+            .take_while(|&(_, q)| haversine_km(p[0], p[1], q[0], q[1]) <= reach)
+            .filter(|&(_, q)| classifier.drawn_segment_clear(p, q, false, false, 0.0))
+            .take(CHAIN_LINKS)
+            .collect(),
+    );
+    println!("    corridor centrelines: {} nodes, {} edges", chain_nodes, chain_edges);
 
     // ── Inject port nodes ──
     //
@@ -705,6 +784,28 @@ mod tests {
             .expect("linked");
         assert!(weight_to(off_the_end) < weight_to(across),
             "0.8km across the quay must cost more than the 1.4km link that leaves it after 50m");
+    }
+
+    #[test]
+    fn a_river_port_reaches_the_sea_along_the_centreline() {
+        let block = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[20.0,20.0],[21.0,20.0],[21.0,21.0],[20.0,21.0],[20.0,20.0]]]}}]}"#;
+        let river = r#"{"features":[{"properties":{"name":"river","halfWidthKm":0.3},
+            "geometry":{"type":"LineString","coordinates":[[19.9,20.5],[20.5,20.5]]}}]}"#;
+        let c = crate::land::tests::fixture("gb_chain", block, Some(river));
+        assert!(c.carved_only(20.2, 20.51), "the band over the block is carved water");
+        assert!(!c.carved_only(19.95, 20.5), "the river mouth is open water");
+        let sea = WaterLeaf { min_lon: 19.8, min_lat: 20.45, max_lon: 19.9, max_lat: 20.55, depth: 10 };
+        let head = crate::audit::Port { name: "Head".into(), country: "XX".into(), lat: 20.5, lon: 20.5, days: 1 };
+        let out = build_graph(&[sea], &c, &[head]);
+        let at = |id: f64| [out.nodes[id as usize * 3], out.nodes[id as usize * 3 + 1]];
+        let edges: Vec<([f64; 2], [f64; 2])> = out.edges.chunks_exact(3).map(|e| (at(e[0]), at(e[1]))).collect();
+        let touches = |p: [f64; 2]| edges.iter().any(|&(a, b)| a == p || b == p);
+        assert!(touches([19.9, 20.5]), "the chain's mouth links to the sea cell 5km off");
+        let port = at(out.node_count as f64 - 1.0);
+        assert_eq!(port, [20.5, 20.5]);
+        assert!(edges.iter().any(|&(a, b)| a == port && b == [20.5, 20.5]),
+            "the port at the river head links to the chain's last node");
     }
 
     #[test]

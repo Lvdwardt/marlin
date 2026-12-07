@@ -15,12 +15,13 @@ const RASTER_ROWS: usize = (180.0 / RASTER_CELL) as usize; //  9,000
 const RASTER_MAGIC: u64 = 0x5345415F52415354; // "SEA_RAST"
 const RASTER_VERSION: u32 = 4;
 const EDGE_SLACK_KM: f64 = 0.5;
+const DRAWN_KM: f64 = 0.15;
 
 #[derive(Clone, Copy)]
 enum Width {
     Carved,
     Edge,
-    Declared,
+    Drawn,
 }
 
 pub struct LandClassifier {
@@ -44,6 +45,7 @@ pub struct LandClassifier {
     /// Segments of every carved corridor, for the "is this explicit water"
     /// test. Empty when there is no waterways.geojson.
     corridor_segs: RTree<CorridorSeg>,
+    corridor_lines: Vec<Vec<[f64; 2]>>,
 }
 
 /// One segment of a carved corridor centerline, with the corridor's half-width.
@@ -284,6 +286,7 @@ impl LandClassifier {
             }
         }
         let corridor_segs = RTree::bulk_load(corridor_entries);
+        let corridor_lines = ways.iter().map(|w| w.points.clone()).collect();
 
         println!("  {} island-scale rings kept for precise tests", island_rings.len());
         println!(
@@ -292,7 +295,7 @@ impl LandClassifier {
         );
         Ok(LandClassifier {
             tree, raster, island_rings, island_tree, coast_rings, coast_segs, island_segs,
-            corridor_segs,
+            corridor_segs, corridor_lines,
         })
     }
 
@@ -449,6 +452,17 @@ impl LandClassifier {
         self.corridor_segs.locate_in_envelope_intersecting(&env).next().is_some()
     }
 
+    /// True if the point is water only because a corridor was carved there:
+    /// inside the carved band and on polygon land.
+    pub fn carved_only(&self, lon: f64, lat: f64) -> bool {
+        self.in_corridor(lon, lat) && self.in_polygons(wrap_lon(lon), lat)
+    }
+
+    /// Centrelines of the carved corridors, mouth first.
+    pub fn corridor_lines(&self) -> &[Vec<[f64; 2]>] {
+        &self.corridor_lines
+    }
+
     /// True if the point lies inside a carved corridor, i.e. water we declared
     /// navigable even though the land polygons disagree.
     pub fn in_corridor(&self, lon: f64, lat: f64) -> bool {
@@ -470,7 +484,7 @@ impl LandClassifier {
             let hw = match width {
                 Width::Carved => seg.half_width_deg_lat,
                 Width::Edge => seg.declared_half_width_deg_lat + EDGE_SLACK_KM / 111.0,
-                Width::Declared => seg.declared_half_width_deg_lat,
+                Width::Drawn => seg.declared_half_width_deg_lat.min(DRAWN_KM / 111.0),
             };
             if (qx * qx + qy * qy).sqrt() <= hw {
                 return true;
@@ -653,9 +667,9 @@ impl LandClassifier {
     /// in water except for a berth at either end: a port pin sits on its quay,
     /// so the land run that starts at a flagged end may be up to `berth_km`
     /// long. Any other land, such as a mole the line crosses after leaving the
-    /// quay, fails it. Corridors count only at their declared width, since a
-    /// long straight line through the carved margin cuts the bends of the fjord
-    /// or river the corridor follows.
+    /// quay, fails it. Corridor water counts only within 150m of the
+    /// centreline, since a straight line anywhere else in the band cuts the
+    /// bends of the fjord or river the corridor follows.
     pub fn drawn_segment_clear(
         &self,
         a: [f64; 2],
@@ -664,7 +678,7 @@ impl LandClassifier {
         b_berth: bool,
         berth_km: f64,
     ) -> bool {
-        berths_only(&self.runs(a, b, Width::Declared), a, b, a_berth, b_berth, berth_km)
+        berths_only(&self.runs(a, b, Width::Drawn), a, b, a_berth, b_berth, berth_km)
     }
 
     fn ring_crossings(&self, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
@@ -802,7 +816,7 @@ fn crossing(p: [f64; 2], q: [f64; 2], r0: [f64; 2], r1: [f64; 2]) -> Option<f64>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
@@ -814,7 +828,7 @@ mod tests {
         path.to_str().unwrap().to_string()
     }
 
-    fn fixture(dir: &str, land: &str, ways: Option<&str>) -> LandClassifier {
+    pub(crate) fn fixture(dir: &str, land: &str, ways: Option<&str>) -> LandClassifier {
         let mut d = std::env::temp_dir();
         d.push(dir);
         fs::create_dir_all(&d).unwrap();
