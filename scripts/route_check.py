@@ -36,6 +36,7 @@ PAIRS = os.path.join(ROOT, "rust/tests/fixtures/route-pairs.json")
 REGRESSION = os.path.join(ROOT, "rust/tests/fixtures/regression-pairs.json")
 CACHE = os.path.join(ROOT, "data/.cache/water-tiles")
 USER_AGENT = "marlin-route-check"
+ARC_EXCESS = 1.02
 
 
 def length(c):
@@ -206,6 +207,15 @@ def deviation(c8, c1):
     return round(worst, 1), at
 
 
+def is_arc(dev_km, length8_km, length1_km, max_dev_km=60.0):
+    """Penalty 8 strays far from the penalty 1 line and pays for it in distance.
+
+    A penalty 8 line that is no longer than the penalty 1 one is the straighter
+    of the two (penalty 1 hugs the coast or cuts through sounds), not an arc.
+    """
+    return dev_km > max_dev_km and length8_km > ARC_EXCESS * length1_km
+
+
 def ends(p):
     return [p["alon"], p["alat"]], [p["blon"], p["blat"]]
 
@@ -233,6 +243,7 @@ def cmd_sweep(a, land):
             if c1:
                 r["devKm"], r["devAt"] = deviation(c, c1)
                 r["length1Km"] = round(length(c1), 1)
+                r["arc"] = is_arc(r["devKm"], r["lengthKm"], r["length1Km"])
         return r
 
     out = []
@@ -259,7 +270,7 @@ def summarize(rows):
         "landKmTotal": round(sum(max(h["km"] for h in r["hits"]) for r in dry), 1),
         "endpointOver1Km": len(far),
         "hairpins150": len(hair),
-        "arcsOver60Km": sum(1 for r in ok if r.get("devKm", 0) > 60),
+        "arcs": sum(1 for r in ok if r.get("arc")),
     }, indent=1))
 
 
@@ -290,7 +301,8 @@ def evaluate(a, land, cl, p):
     elif t == "arc":
         c1, _ = route(a.base, A, B, 1)
         m["deviationKm"] = deviation(c, c1)[0] if c1 else None
-        ok = m["deviationKm"] is not None and m["deviationKm"] <= chk["maxDeviationKm"]
+        m["length1Km"] = round(length(c1), 1) if c1 else None
+        ok = c1 is not None and not is_arc(m["deviationKm"], m["lengthKm"], m["length1Km"], chk["maxDeviationKm"])
     elif t == "turn":
         m["maxTurnDeg"] = max_turn(c, chk["minLegKm"])[0]
         m["loopKm"] = loop_excess(c)
@@ -313,7 +325,7 @@ def cmd_score(a, land):
     by = {}
     for (cl, p), r in zip(jobs, res):
         by.setdefault(cl["id"], []).append(r)
-    keys = ("landKm", "gapKm", "lengthKm", "deviationKm", "maxTurnDeg", "loopKm", "minDistKm")
+    keys = ("landKm", "gapKm", "lengthKm", "length1Km", "deviationKm", "maxTurnDeg", "loopKm", "minDistKm")
     passed = failed = 0
     legs_open = 0
     by_cat = {}
@@ -332,7 +344,7 @@ def cmd_score(a, land):
             if "error" in r:
                 parts.append(f"{r['pair']}: ERROR {r['error']}")
                 continue
-            shown = [k for k in keys if r.get(k) is not None and not (k == "lengthKm" and cl["check"]["type"] != "length")]
+            shown = [k for k in keys if r.get(k) is not None and not (k == "lengthKm" and cl["check"]["type"] not in ("length", "arc"))]
             met = " ".join(f"{k}={r[k]}" for k in shown)
             if r.get("landAt"):
                 met += f" at={r['landAt'][0]},{r['landAt'][1]}"
