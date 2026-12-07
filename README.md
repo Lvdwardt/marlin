@@ -22,6 +22,26 @@ Place the GeoJSON file as `data/osm_land_simplified.geojson.json` (preferred) or
 
 The server will automatically use the OSM file if present, falling back to Natural Earth.
 
+**Full-detail coastline near ports.** The simplified polygons fill dock basins
+and drop moles and islets. `build-detail` cuts the full-detail
+`land-polygons-split-4326` shapefile down to cells within 20km of a port in
+`rust/tests/fixtures/ports.json` and 5km of a corridor or canal, and writes
+`data/land-detail.bin` (about 170MB). When that file sits next to the land file,
+every exact land test answers from it inside those cells; the raster and
+everything outside them stay on the simplified set. Rebuild it after the port
+fixture or the corridors change.
+
+```bash
+curl -L https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip -o /tmp/split.zip
+unzip -q /tmp/split.zip -d /tmp
+cd rust && ./target/release/marlin build-detail /tmp/land-polygons-split-4326/land_polygons.shp ../data
+```
+
+The land raster is cached next to the land file, or in `MARLIN_CACHE_DIR` (the
+system temp dir by default) when that directory is read-only. `marlin warm
+[data-dir]` builds the cache ahead of serving; the Docker image runs it at build
+time.
+
 ## Quick Start
 
 ```bash
@@ -91,6 +111,11 @@ chain of nodes 0.5km apart down each centreline, linked to clear cells within
 pay the full coastal penalty, so routes take the chain. Edges count corridor
 water out to `halfWidthKm` + 0.5km. Drawn lines (simplification, smoothing,
 port links) get at most 150m past the bank.
+
+That only applies where the land polygons fill the channel, as they do a river.
+A stretch of corridor whose centreline is water in the full-detail coastline (a
+fjord, strait or harbour) is carved into the raster so cells form, but points,
+edges and drawn lines there follow the coastline itself.
 
 ```json
 {"type": "Feature",
@@ -183,6 +208,25 @@ cruisello database by `scripts/export-ports.sh`):
 | `raster_cannot_see_the_bosphorus` | pins the raster blind spot the exact test exists to cover |
 | `no_port_snap_regressed_against_baseline` | no port got worse than `tests/fixtures/snap-baseline.json` |
 | `is_land_precise_matches_known_geography` | the exact land test resolves the Bosphorus, Dardanelles and fjords |
+
+`every_port_has_a_port_node` also runs in the graph workflow: a port the graph
+could not link fails the regeneration.
+
+### Route regression check
+
+`rust/tests/fixtures/route-pairs.json` holds every back-to-back port pair in
+real itineraries, exported read-only from the cruisello database, and
+`regression-pairs.json` the problems a sweep of main (9803d8e) found among
+them, clustered, plus named cases. `scripts/route_check.py` judges routes
+against real OSM water: a land check fails on any dry stretch of 0.1km or more
+that is not a berth of up to 0.5km at either end.
+
+```bash
+uv run scripts/route_check.py score http://localhost:3001          # PASS/FAIL per cluster
+uv run scripts/route_check.py sweep http://localhost:3001 --arcs \
+  --mask ../data/osm_land_simplified.geojson.json.raster --out sweep.json
+uv run scripts/build_regression.py sweep.json --reference "main 9803d8e"
+```
 
 For a ranked report instead of a pass/fail:
 
