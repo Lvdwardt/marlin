@@ -9,7 +9,7 @@ Every problem the sweep found becomes a cluster with a check that
 `route_check.py score` can run against any graph:
 
     land      real-water crossings within 10 km of each other, checked in their bbox
-    arc       penalty 8 strays more than 60 km from the penalty 1 route
+    arc       penalty 8 strays more than 60 km from the penalty 1 route and is 2% longer
     endpoint  the line ends more than 1 km from a port's pin
     turn      a hairpin of 150 degrees or more, or a loop
     case:*    the named cases below, by port pair
@@ -152,7 +152,7 @@ def main():
         bbox = [round(lon0 - 0.05, 3), round(lat0 - 0.05, 3), round(lon1 + 0.05, 3), round(lat1 + 0.05, 3)]
         add("land", nearest(center), category, {"type": "land", "bbox": bbox}, members, sum(r["n"] for r in rows.values()))
 
-    arcs = [r for r in sweep if r.get("devKm", 0) > 60]
+    arcs = [r for r in sweep if r.get("arc")]
     for g in groups([r["devAt"] for r in arcs], 50.0):
         rows = [arcs[i] for i in g]
         add("arc", nearest(rows[0]["devAt"]), "arc", {"type": "arc", "maxDeviationKm": 60.0},
