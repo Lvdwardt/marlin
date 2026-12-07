@@ -1,7 +1,7 @@
 use crate::generate::WaterLeaf;
 use crate::land::LandClassifier;
 use rstar::{RTree, RTreeObject, AABB};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Graph node from a water leaf cell.
@@ -440,6 +440,7 @@ pub fn build_graph(
     let mut port_nodes_added = 0usize;
     let mut port_edges_added = 0usize;
     let mut unlinked: Vec<&str> = Vec::new();
+    let mut port_ids: Vec<(usize, &str)> = Vec::new();
 
     // Rebuild the lookup so ports can also attach to canal and corridor nodes.
     let all_pts: Vec<NodePt> = (0..flat_nodes.len() / 3)
@@ -519,6 +520,7 @@ pub fn build_graph(
         flat_nodes.push((pt[1] * 100000.0).round() / 100000.0);
         flat_nodes.push(1.0); // depth 1 — a berth is not a coastal-penalty cell
         port_nodes_added += 1;
+        port_ids.push((port_id, port.name.as_str()));
     }
 
     println!(
@@ -527,6 +529,13 @@ pub fn build_graph(
     );
     if !unlinked.is_empty() {
         println!("    unlinked: {}", unlinked.join(", "));
+    }
+
+    let stranded = link_stranded_ports(&flat_nodes, &mut flat_edges, &port_ids, classifier, |p, k| {
+        all_tree.nearest_neighbor_iter(&p).take(k).map(|n| (n.id, [n.lon, n.lat])).collect()
+    });
+    if !stranded.is_empty() {
+        println!("    still off the main graph: {}", stranded.join(", "));
     }
 
     let total_nodes = flat_nodes.len() / 3;
@@ -676,6 +685,98 @@ fn reconnect_islands(
     );
 }
 
+/// How far a stranded port's water looks for a main-graph node it can see.
+const STRANDED_CLEAR_KM: f64 = 5.0;
+const STRANDED_CANDIDATES: usize = 256;
+/// Stranded components bigger than this are seas of their own, not harbours.
+const STRANDED_MAX_NODES: usize = 5000;
+
+/// Join every port whose node ended up in a component other than the main one
+/// (a harbour basin cut off by piers, a river whose mouth the cells miss).
+/// Each such component gets its shortest clear link to the main graph within
+/// `STRANDED_CLEAR_KM`; failing that, the link that hops the least land up to
+/// `MOLE_HOP_KM`, priced like a port link over a quay. Returns the ports left
+/// stranded.
+fn link_stranded_ports<'a>(
+    flat_nodes: &[f64],
+    flat_edges: &mut Vec<f64>,
+    port_ids: &[(usize, &'a str)],
+    classifier: &LandClassifier,
+    nearest: impl Fn([f64; 2], usize) -> Vec<(u32, [f64; 2])>,
+) -> Vec<&'a str> {
+    let n = flat_nodes.len() / 3;
+    let mut parent: Vec<u32> = (0..n as u32).collect();
+    for e in flat_edges.chunks_exact(3) {
+        uf_union(&mut parent, e[0] as u32, e[1] as u32);
+    }
+    let root: Vec<u32> = (0..n as u32).map(|i| uf_find(&mut parent, i)).collect();
+    let mut size: HashMap<u32, usize> = HashMap::new();
+    for &r in &root {
+        *size.entry(r).or_insert(0) += 1;
+    }
+    let Some(main_root) = size.iter().max_by_key(|e| *e.1).map(|e| *e.0) else {
+        return Vec::new();
+    };
+
+    let mut members: HashMap<u32, Vec<usize>> = HashMap::new();
+    for &(id, _) in port_ids {
+        let r = root[id];
+        if r != main_root && size[&r] <= STRANDED_MAX_NODES {
+            members.insert(r, Vec::new());
+        }
+    }
+    for (i, r) in root.iter().enumerate() {
+        if let Some(m) = members.get_mut(r) {
+            m.push(i);
+        }
+    }
+    let is_port: HashSet<usize> = port_ids.iter().map(|&(id, _)| id).collect();
+    let at = |i: usize| [flat_nodes[i * 3], flat_nodes[i * 3 + 1]];
+
+    let mut joined: HashSet<u32> = HashSet::new();
+    for (&r, nodes) in &members {
+        let mut clear: Option<(f64, usize, u32)> = None;
+        let mut hop: Option<(f64, f64, usize, u32)> = None;
+        for &i in nodes {
+            let p = at(i);
+            for (m, q) in nearest(p, STRANDED_CANDIDATES) {
+                if root[m as usize] != main_root {
+                    continue;
+                }
+                let d = haversine_km(p[0], p[1], q[0], q[1]);
+                if d > MOLE_HOP_SEARCH_KM {
+                    break;
+                }
+                if d <= STRANDED_CLEAR_KM
+                    && clear.is_none_or(|c| d < c.0)
+                    && classifier.drawn_segment_clear(p, q, is_port.contains(&i), false, crate::router::BERTH_KM)
+                {
+                    clear = Some((d, i, m));
+                }
+                if clear.is_none() {
+                    let land = classifier.land_km(p, q);
+                    if land <= MOLE_HOP_KM && hop.is_none_or(|h| (land, d) < (h.0, h.1)) {
+                        hop = Some((land, d, i, m));
+                    }
+                }
+            }
+        }
+        let link = clear.or(hop.map(|(land, d, i, m)| (d + crate::router::QUAY_COST * land, i, m)));
+        if let Some((w, i, m)) = link {
+            flat_edges.push(i as f64);
+            flat_edges.push(m as f64);
+            flat_edges.push((w * 10.0).round().max(1.0));
+            joined.insert(r);
+        }
+    }
+    println!("    {} stranded port components joined to the main graph", joined.len());
+    port_ids
+        .iter()
+        .filter(|&&(id, _)| root[id] != main_root && !joined.contains(&root[id]))
+        .map(|&(_, name)| name)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,6 +852,47 @@ mod tests {
         reconnect_islands(&nodes, &mut raw_edges, &classifier);
         assert!(raw_edges.iter().any(|&(a, b, _)| (a, b) == (0, 9)),
             "the basin should bridge to the clear node 3km north, past eight blocked ones");
+    }
+
+    /// Main graph east of a wall at lon 10.03, a port and its basin node west
+    /// of it. Returns the ports left stranded and the edges added.
+    fn strand_behind_wall(wall_km: f64) -> (Vec<&'static str>, Vec<f64>) {
+        let w = wall_km / 111.0 / 10.0f64.to_radians().cos();
+        let wall = format!(
+            r#"{{"features":[{{"geometry":{{"type":"Polygon","coordinates":
+            [[[10.03,9.9],[{e},9.9],[{e},10.1],[10.03,10.1],[10.03,9.9]]]}}}}]}}"#,
+            e = 10.03 + w
+        );
+        let p = temp_file("gb_test_wall.geojson.json", &wall);
+        let classifier = LandClassifier::load(&p).unwrap();
+        let pts = [[10.06, 10.0], [10.06, 10.01], [10.07, 10.0], [10.0, 10.0], [10.005, 10.0]];
+        let flat_nodes: Vec<f64> = pts.iter().flat_map(|p| [p[0], p[1], 1.0]).collect();
+        let mut flat_edges = vec![0.0, 1.0, 10.0, 1.0, 2.0, 10.0, 3.0, 4.0, 5.0];
+        let before = flat_edges.len();
+        let nearest = |p: [f64; 2], k: usize| {
+            let mut all: Vec<(u32, [f64; 2])> = pts.iter().enumerate().take(3).map(|(i, q)| (i as u32, *q)).collect();
+            all.sort_by(|a, b| haversine_km(p[0], p[1], a.1[0], a.1[1]).total_cmp(&haversine_km(p[0], p[1], b.1[0], b.1[1])));
+            all.truncate(k);
+            all
+        };
+        let stranded = link_stranded_ports(&flat_nodes, &mut flat_edges, &[(3, "Basin")], &classifier, nearest);
+        (stranded, flat_edges[before..].to_vec())
+    }
+
+    #[test]
+    fn a_stranded_port_hops_a_thin_wall_at_quay_cost() {
+        let (stranded, added) = strand_behind_wall(0.1);
+        assert!(stranded.is_empty());
+        assert_eq!(added.len(), 3, "one link from the basin to the main graph");
+        let km = haversine_km(10.005, 10.0, 10.06, 10.0);
+        assert!(added[2] > (km + 0.5) * 10.0, "the hop pays for the wall it crosses");
+    }
+
+    #[test]
+    fn a_wall_wider_than_a_mole_leaves_the_port_stranded() {
+        let (stranded, added) = strand_behind_wall(1.0);
+        assert_eq!(stranded, vec!["Basin"]);
+        assert!(added.is_empty());
     }
 
     #[test]
