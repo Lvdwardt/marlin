@@ -637,6 +637,8 @@ fn reconnect_islands(
     // genuinely separate sea, not reconnecting a severed island. The land check
     // is the real correctness guard; this just bounds pathological links.
     const MAX_BRIDGE_KM: f64 = 3000.0;
+    const HARBOUR_KM: f64 = 5.0;
+    const HARBOUR_CANDIDATES: usize = 64;
     // Per non-main component, keep the shortest clear bridge: (dist, island, main).
     let mut best: HashMap<u32, (f64, u32, u32)> = HashMap::new();
     for i in 0..n {
@@ -645,9 +647,9 @@ fn reconnect_islands(
             continue;
         }
         let from = [nodes[i].lon, nodes[i].lat];
-        for m in main_tree.nearest_neighbor_iter(&from).take(6) {
+        for (k, m) in main_tree.nearest_neighbor_iter(&from).take(HARBOUR_CANDIDATES).enumerate() {
             let d = haversine_km(from[0], from[1], m.lon, m.lat);
-            if d > MAX_BRIDGE_KM {
+            if d > MAX_BRIDGE_KM || (k >= 6 && d > HARBOUR_KM) {
                 break;
             }
             if !classifier.segment_clear(from, [m.lon, m.lat]) {
@@ -725,6 +727,27 @@ mod tests {
         reconnect_islands(&nodes, &mut raw_edges, &classifier);
         assert!(!raw_edges.iter().any(|&(a, b, _)| a == 2 || b == 2),
             "the only bridge would cross a 200m neck the old 2km sampling stepped over");
+    }
+
+    #[test]
+    fn a_basin_behind_a_pier_bridges_past_its_nearest_nodes() {
+        let pier = r#"{"features":[{"geometry":{"type":"Polygon","coordinates":
+            [[[-59.991,29.98],[-59.99,29.98],[-59.99,30.02],[-59.991,30.02],[-59.991,29.98]]]}}]}"#;
+        let p = temp_file("gb_test_pier.geojson.json", pier);
+        let classifier = LandClassifier::load(&p).unwrap();
+        let mut nodes = vec![gnode(-60.0, 30.0)];
+        let mut raw_edges = Vec::new();
+        for i in 0..8u32 {
+            nodes.push(gnode(-59.98, 29.996 + 0.001 * i as f64));
+            if i > 0 {
+                raw_edges.push((i, i + 1, 0.1));
+            }
+        }
+        nodes.push(gnode(-60.0, 30.03));
+        raw_edges.push((8, 9, 3.0));
+        reconnect_islands(&nodes, &mut raw_edges, &classifier);
+        assert!(raw_edges.iter().any(|&(a, b, _)| (a, b) == (0, 9)),
+            "the basin should bridge to the clear node 3km north, past eight blocked ones");
     }
 
     #[test]
