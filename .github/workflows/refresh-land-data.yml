@@ -1,7 +1,9 @@
 name: Refresh Land Data
 
-# Fetches the OSM land polygons, converts them to GeoJSON, and caches the
-# result as a release asset that "Generate Routing Graph" reuses. Run this
+# Fetches the OSM land polygons and caches them as release assets that
+# "Generate Routing Graph" and the image build reuse: the simplified set as
+# osm_land_simplified.geojson.json.gz, the full-detail split set as
+# land-polygons-split-4326.zip for `marlin build-detail`. Run this
 # only when you want to update coastlines (rarely) — it is deliberately the
 # ONLY place that touches the flaky osmdata.openstreetmap.de host, so a bad
 # OSM day can never block a graph regen or a deploy.
@@ -27,22 +29,31 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             ca-certificates curl unzip gdal-bin
 
-      - name: Download OSM land polygons
+      - name: Download simplified OSM land polygons
         run: |
-          echo "Downloading OSM land polygons..."
+          # osm_land_simplified.geojson.json is the simplified set (~50MB as
+          # GeoJSON): it is what the router rasterises and tests whole routes
+          # against. osmdata only publishes it in EPSG:3857, so reproject.
           # osmdata.openstreetmap.de intermittently stalls on connect; ride it
           # out with aggressive retries on all errors rather than failing.
           curl -L \
             --retry 6 --retry-delay 20 --retry-all-errors --retry-connrefused \
             --connect-timeout 60 --max-time 2400 \
-            "https://osmdata.openstreetmap.de/download/land-polygons-complete-4326.zip" \
+            "https://osmdata.openstreetmap.de/download/simplified-land-polygons-complete-3857.zip" \
             -o /tmp/land.zip
           unzip -q /tmp/land.zip -d /tmp/land
-          ogr2ogr -f GeoJSON \
+          ogr2ogr -f GeoJSON -t_srs EPSG:4326 -lco COORDINATE_PRECISION=6 \
             osm_land_simplified.geojson.json \
-            /tmp/land/land-polygons-complete-4326/land_polygons.shp
+            /tmp/land/simplified-land-polygons-complete-3857/simplified_land_polygons.shp
           rm -rf /tmp/land /tmp/land.zip
-          echo "Land data: $(du -sh osm_land_simplified.geojson.json | cut -f1)"
+          SIZE_MB=$(( $(stat -c %s osm_land_simplified.geojson.json) / 1048576 ))
+          echo "Land data: ${SIZE_MB}MB"
+          # The full-detail polygons are ~870MB as GeoJSON. Under this name they
+          # would make every server rasterise and load them; refuse instead.
+          if [ "$SIZE_MB" -gt 200 ]; then
+            echo "::error::osm_land_simplified.geojson.json is ${SIZE_MB}MB, not the simplified set"
+            exit 1
+          fi
 
       - name: Download full-detail split land polygons
         run: |

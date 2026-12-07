@@ -6,8 +6,10 @@
 //! tests can answer from it there and fall back to the simplified set
 //! elsewhere. Each cell stores whether its centre is land and the coastline
 //! segments that touch it; a point's state is the centre's state flipped once
-//! per segment crossed on the way to it. Nothing is built at load time.
+//! per segment crossed on the way to it. Outside the zone it also holds the
+//! convex hull of every islet the simplified set drops, as extra land.
 
+use rstar::{RTree, RTreeObject, AABB};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -20,7 +22,7 @@ const SCALE: f64 = 1e7;
 const MAGIC: u64 = 0x3154_4544_4C52_414D;
 /// A stretch of a segment as `(t0, t1)` fractions of the way along it.
 pub type Run = (f64, f64);
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 pub struct DetailLand {
     keys: Vec<u32>,
@@ -29,12 +31,86 @@ pub struct DetailLand {
     refs: Vec<u32>,
     segs: Vec<[i32; 4]>,
     coarse: Vec<bool>,
+    islets: Vec<Vec<[f64; 2]>>,
+    islet_tree: RTree<IsletBox>,
+}
+
+struct IsletBox {
+    i: usize,
+    env: AABB<[f64; 2]>,
+}
+
+impl RTreeObject for IsletBox {
+    type Envelope = AABB<[f64; 2]>;
+    fn envelope(&self) -> Self::Envelope {
+        self.env
+    }
+}
+
+fn islet_tree(islets: &[Vec<[f64; 2]>]) -> RTree<IsletBox> {
+    RTree::bulk_load(
+        islets
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+                for p in r {
+                    lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                    hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+                }
+                IsletBox { i, env: AABB::from_corners(lo, hi) }
+            })
+            .collect(),
+    )
+}
+
+fn cross(o: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+}
+
+/// Convex hull of `points`, closed, counter-clockwise.
+fn convex_hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut p: Vec<[f64; 2]> = points.to_vec();
+    p.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    p.dedup();
+    if p.len() < 3 {
+        return p;
+    }
+    let mut lower: Vec<[f64; 2]> = Vec::new();
+    for &q in &p {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], q) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(q);
+    }
+    let mut upper: Vec<[f64; 2]> = Vec::new();
+    for &q in p.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], q) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(q);
+    }
+    lower.pop();
+    lower.extend(upper);
+    lower
+}
+
+fn in_ring(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let mut inside = false;
+    for w in ring.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// What a build produced, for logging.
 pub struct BuildStats {
     pub cells: usize,
     pub segments: usize,
+    pub islets: usize,
     pub bytes: u64,
 }
 
@@ -137,6 +213,19 @@ impl DetailLand {
                 [v(0), v(1), v(2), v(3)]
             })
             .collect();
+        let n_islets = u64_at(take(8)?) as usize;
+        let sizes: Vec<u32> = take(n_islets * 4)?.chunks_exact(4).map(u32_at).collect();
+        let mut islets = Vec::with_capacity(n_islets);
+        for n in sizes {
+            let pts = take(n as usize * 8)?
+                .chunks_exact(8)
+                .map(|c| {
+                    let v = |i: usize| i32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap()) as f64 / SCALE;
+                    [v(0), v(1)]
+                })
+                .collect();
+            islets.push(pts);
+        }
         let mut coarse = vec![false; 360 * 180];
         for &k in &keys {
             let c = center_of(k);
@@ -144,7 +233,43 @@ impl DetailLand {
                 coarse[i] = true;
             }
         }
-        Ok(DetailLand { keys, center_land, starts, refs, segs, coarse })
+        let islet_tree = islet_tree(&islets);
+        Ok(DetailLand { keys, center_land, starts, refs, segs, coarse, islets, islet_tree })
+    }
+
+    pub fn islet_count(&self) -> usize {
+        self.islets.len()
+    }
+
+    /// True if the point lies in the hull of an islet outside the detail zone.
+    pub fn in_islet(&self, lon: f64, lat: f64) -> bool {
+        self.islet_tree
+            .locate_in_envelope_intersecting(&AABB::from_point([lon, lat]))
+            .any(|b| in_ring(&self.islets[b.i], [lon, lat]))
+    }
+
+    /// The stretches of planar `a`→`b` inside an islet hull, merged.
+    pub fn islet_runs(&self, a: [f64; 2], b: [f64; 2]) -> Vec<Run> {
+        let env = AABB::from_corners([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+        let mut out = Vec::new();
+        for bx in self.islet_tree.locate_in_envelope_intersecting(&env) {
+            let ring = &self.islets[bx.i];
+            let mut xs: Vec<f64> = ring
+                .windows(2)
+                .filter_map(|w| crate::land::crossing(a, b, w[0], w[1]))
+                .collect();
+            xs.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+            let mut on_land = in_ring(ring, a);
+            let mut start = 0.0;
+            for t in xs.into_iter().chain(std::iter::once(1.0)) {
+                if on_land && t > start {
+                    out.push((start, t));
+                }
+                on_land = !on_land;
+                start = t;
+            }
+        }
+        merge(out)
     }
 
     pub fn cell_count(&self) -> usize {
@@ -237,26 +362,25 @@ impl DetailLand {
     }
 
     /// Build the detail file from the OSM `land-polygons-split-4326` shapefile,
-    /// covering cells within `port_km` of a port and `way_km` of a corridor or
-    /// canal.
+    /// covering cells within each disk's radius of its centre and each line's
+    /// radius of the line, plus the hulls of the `islets` outside that zone.
     pub fn build(
         shp_path: &str,
-        ports: &[[f64; 2]],
-        lines: &[Vec<[f64; 2]>],
-        port_km: f64,
-        way_km: f64,
+        disks: &[([f64; 2], f64)],
+        lines: &[(Vec<[f64; 2]>, f64)],
+        islets: &[Vec<[f64; 2]>],
         out_path: &str,
     ) -> Result<BuildStats, Box<dyn std::error::Error>> {
         let mut zone: HashSet<u32> = HashSet::new();
-        for p in ports {
-            add_disk(&mut zone, *p, port_km);
+        for (p, km) in disks {
+            add_disk(&mut zone, *p, *km);
         }
-        for line in lines {
+        for (line, line_km) in lines {
             for w in line.windows(2) {
                 let km = crate::router::haversine_km(w[0][0], w[0][1], w[1][0], w[1][1]);
                 let n = (km / 1.0).ceil().max(1.0) as usize;
                 for s in 0..=n {
-                    add_disk(&mut zone, lerp(w[0], w[1], s as f64 / n as f64), way_km);
+                    add_disk(&mut zone, lerp(w[0], w[1], s as f64 / n as f64), *line_km);
                 }
             }
         }
@@ -338,6 +462,10 @@ impl DetailLand {
         }
         starts.push(refs.len() as u32);
 
+        let kept: Vec<&Vec<[f64; 2]>> = islets
+            .iter()
+            .filter(|r| r.iter().all(|p| key_of(p[0], p[1]).is_none_or(|k| keys.binary_search(&k).is_err())))
+            .collect();
         let tmp = format!("{}.tmp", out_path);
         {
             let mut f = BufWriter::new(fs::File::create(&tmp)?);
@@ -363,12 +491,24 @@ impl DetailLand {
                     f.write_all(&v.to_le_bytes())?;
                 }
             }
+            f.write_all(&(kept.len() as u64).to_le_bytes())?;
+            for r in &kept {
+                f.write_all(&(r.len() as u32).to_le_bytes())?;
+            }
+            for r in &kept {
+                for p in r.iter() {
+                    for v in p {
+                        f.write_all(&((v * SCALE).round() as i32).to_le_bytes())?;
+                    }
+                }
+            }
             f.flush()?;
         }
         fs::rename(&tmp, out_path)?;
         Ok(BuildStats {
             cells: keys.len(),
             segments: segs.len(),
+            islets: kept.len(),
             bytes: fs::metadata(out_path)?.len(),
         })
     }
@@ -393,6 +533,52 @@ fn add_disk(zone: &mut HashSet<u32>, p: [f64; 2], km: f64) {
         }
         lat += CELL_DEG;
     }
+}
+
+/// Largest ring, in degrees across, `missing_islets` considers.
+pub const ISLET_MAX_DEG: f64 = 0.05;
+
+/// The convex hulls of island-scale rings in the shapefile, at most `max_deg`
+/// across, with no land by `is_land` at their first vertex, their vertex mean
+/// or anywhere on a circle `clear_km` out from them: islets the simplified
+/// land leaves out.
+pub fn missing_islets(
+    shp_path: &str,
+    max_deg: f64,
+    clear_km: f64,
+    is_land: impl Fn(f64, f64) -> bool,
+) -> Result<Vec<Vec<[f64; 2]>>, Box<dyn std::error::Error>> {
+    let mut out = Vec::new();
+    for_each_ring(shp_path, |ring| {
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        let mut sum = [0.0; 2];
+        for p in ring {
+            for d in 0..2 {
+                lo[d] = lo[d].min(p[d]);
+                hi[d] = hi[d].max(p[d]);
+                sum[d] += p[d];
+            }
+        }
+        if (hi[0] - lo[0]).max(hi[1] - lo[1]) > max_deg {
+            return;
+        }
+        let n = ring.len() as f64;
+        let mean = [sum[0] / n, sum[1] / n];
+        if is_land(ring[0][0], ring[0][1]) || is_land(mean[0], mean[1]) {
+            return;
+        }
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let r = clear_km / 111.0 + (hi[0] - lo[0]).max(hi[1] - lo[1]) / 2.0;
+        let k = c[1].to_radians().cos().max(0.05);
+        let open = (0..16).all(|i| {
+            let a = i as f64 * std::f64::consts::PI / 8.0;
+            !is_land(c[0] + r * a.cos() / k, c[1] + r * a.sin())
+        });
+        if open {
+            out.push(convex_hull(ring));
+        }
+    })?;
+    Ok(out)
 }
 
 /// Stream every ring of a polygon shapefile, closed, as `[lon, lat]` points.
@@ -488,7 +674,7 @@ pub(crate) mod tests {
                 vec![square(10.0505, 50.0, 10.0507, 50.03)],
             ],
         );
-        DetailLand::build(shp.to_str().unwrap(), &[[10.06, 50.02]], &[], 10.0, 0.0, out.to_str().unwrap())
+        DetailLand::build(shp.to_str().unwrap(), &[([10.06, 50.02], 10.0)], &[], &[], out.to_str().unwrap())
             .unwrap();
         DetailLand::load(out.to_str().unwrap()).unwrap()
     }
@@ -512,6 +698,28 @@ pub(crate) mod tests {
         assert!(land[1].1 == 1.0 && (land[1].0 - 2.0 / 3.0).abs() < 1e-6, "{land:?}");
         let (_, clear) = d.runs([10.07, 50.035], [10.04, 50.035]);
         assert_eq!(clear.len(), 1, "past the mole's end only the quay is land: {clear:?}");
+    }
+
+    #[test]
+    fn an_islet_the_simplified_land_drops_blocks_a_line_outside_the_zone() {
+        let dir = std::env::temp_dir().join("marlin_detail_islet");
+        fs::create_dir_all(&dir).unwrap();
+        let shp = dir.join("land.shp");
+        let out = dir.join("land-detail.bin");
+        let rock = vec![[20.0, 40.0], [20.004, 40.001], [20.002, 40.004], [20.0, 40.0]];
+        let near_coast = vec![[30.0, 40.0], [30.004, 40.0], [30.002, 40.004], [30.0, 40.0]];
+        write_shp(&shp, &[vec![square(10.0, 50.0, 10.05, 50.1)], vec![rock], vec![near_coast]]);
+        let islets = missing_islets(shp.to_str().unwrap(), ISLET_MAX_DEG, 0.3, |lon, _| lon > 30.005).unwrap();
+        assert_eq!(islets.len(), 1, "the rock within 0.3km of simplified land is left to it: {islets:?}");
+        DetailLand::build(shp.to_str().unwrap(), &[([10.06, 50.02], 10.0)], &[], &islets, out.to_str().unwrap())
+            .unwrap();
+        let d = DetailLand::load(out.to_str().unwrap()).unwrap();
+        assert_eq!(d.islet_count(), 1);
+        assert!(d.in_islet(20.002, 40.002));
+        assert!(!d.in_islet(20.01, 40.002));
+        assert_eq!(d.contains(20.002, 40.002), None, "the islet adds no detail cell");
+        assert_eq!(d.islet_runs([19.99, 40.002], [20.01, 40.002]).len(), 1);
+        assert!(d.islet_runs([19.99, 40.01], [20.01, 40.01]).is_empty());
     }
 
     #[test]
