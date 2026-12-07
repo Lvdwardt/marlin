@@ -74,12 +74,12 @@ class RealLand:
         self.prepared = {}
 
     def geom(self, key):
+        # GEOS crashes when two threads prepare the same shared geometry.
         with self.lock:
             g = self.prepared.get(key)
-        if g is None:
-            g = self.tiles.tile(*key)
-            shapely.prepare(g)
-            with self.lock:
+            if g is None:
+                g = self.tiles.tile(*key)
+                shapely.prepare(g)
                 self.prepared[key] = g
         return g
 
