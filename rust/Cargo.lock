@@ -506,6 +506,7 @@ dependencies = [
  "dashmap",
  "flate2",
  "geo",
+ "heapless",
  "rayon",
  "rstar",
  "serde",
