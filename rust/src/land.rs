@@ -592,6 +592,12 @@ impl LandClassifier {
         self.runs(a, b, Width::Edge)
     }
 
+    /// Length in km of the segment `a`→`b` that `land_runs` calls land.
+    pub fn land_km(&self, a: [f64; 2], b: [f64; 2]) -> f64 {
+        let total = crate::router::haversine_km(a[0], a[1], b[0], b[1]);
+        self.land_runs(a, b).iter().map(|(t0, t1)| (t1 - t0) * total).sum()
+    }
+
     /// True if the segment `a`→`b` passes near a carved corridor.
     pub fn near_corridor(&self, a: [f64; 2], b: [f64; 2]) -> bool {
         self.overlaps_corridor_wrapped(a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]))

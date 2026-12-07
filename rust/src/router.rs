@@ -193,6 +193,10 @@ pub fn unwrap_lons(path: &mut [[f64; 2]]) {
 /// length. Land anywhere after the line first reaches water is not.
 pub const BERTH_KM: f64 = 1.0;
 
+/// Each km of quay a port connector crosses costs this many km of sailing, so
+/// the route leaves the berth the short way to the water.
+pub const QUAY_COST: f64 = 10.0;
+
 /// How many candidate nodes to consider when snapping a port to the graph.
 const SNAP_CANDIDATES: usize = 16;
 
@@ -216,12 +220,19 @@ pub fn snap_to_water(
     lon: f64, lat: f64,
 ) -> Snap {
     let cands = graph.nearest_k(lon, lat, SNAP_CANDIDATES);
-    for &n in &cands {
-        if connector_clear(classifier, [graph.lon(n), graph.lat(n)], [lon, lat]) {
-            return Snap { node: n, connector_clear: true };
-        }
+    let best = cands
+        .iter()
+        .map(|&n| (n, [graph.lon(n), graph.lat(n)]))
+        .filter(|&(_, node)| connector_clear(classifier, node, [lon, lat]))
+        .map(|(n, node)| {
+            let cost = haversine_km(lon, lat, node[0], node[1]) + QUAY_COST * classifier.land_km([lon, lat], node);
+            (n, cost)
+        })
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    match best {
+        Some((n, _)) => Snap { node: n, connector_clear: true },
+        None => Snap { node: cands.first().copied().unwrap_or(0), connector_clear: false },
     }
-    Snap { node: cands.first().copied().unwrap_or(0), connector_clear: false }
 }
 
 /// Prepend the real origin and append the real destination to a routed path
