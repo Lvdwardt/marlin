@@ -74,12 +74,16 @@ class RealLand:
         self.prepared = {}
 
     def geom(self, key):
-        # GEOS crashes when two threads prepare the same shared geometry.
+        # GEOS builds a prepared geometry's index on its first query and crashes
+        # when two threads do that at once, so prepare and query it here.
         with self.lock:
             g = self.prepared.get(key)
             if g is None:
                 g = self.tiles.tile(*key)
                 shapely.prepare(g)
+                if not g.is_empty:
+                    x0, y0, x1, y1 = g.bounds
+                    shapely.contains_xy(g, (x0 + x1) / 2, (y0 + y1) / 2)
                 self.prepared[key] = g
         return g
 
