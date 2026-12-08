@@ -200,12 +200,7 @@ mod tests {
     /// can reach them. Listed with the evidence, and the tests assert the list
     /// is exact: if one starts passing, the test fails and tells you to delete
     /// the entry. That stops it quietly becoming a dumping ground.
-    const KNOWN_BAD_COORDS: &[(&str, &str)] = &[(
-        "Coquimbo",
-        "fixture has -30.7547,-70.9006 — about 45km inland in the Andes. \
-         The port is near -29.95,-71.34. Fix in the ports table, then \
-         re-export the fixture.",
-    )];
+    const KNOWN_BAD_COORDS: &[(&str, &str)] = &[];
 
     fn is_known_bad(name: &str) -> bool {
         KNOWN_BAD_COORDS.iter().any(|(n, _)| *n == name)
@@ -448,25 +443,25 @@ mod tests {
 
     /// Port pairs that exercise the hard cases: a river berth, a sealed
     /// harbour, a fjord head, a canal transit and a long ocean crossing.
-    const ROUTE_CASES: &[(&str, &str)] = &[
-        ("Hamburg", "Southampton"),
-        ("Manaus", "Bridgetown"),
-        ("Montreal", "Halifax"),
-        ("Istanbul", "Piraeus (Athens)"),
-        ("Sydney", "Auckland"),
-        ("Venice", "Dubrovnik"),
-        ("Geiranger", "Bergen"),
-        ("Seattle", "Juneau"),
-        ("Miami", "Nassau"),
-        ("Southampton", "Barcelona"),
+    const ROUTE_CASES: &[((&str, &str), (&str, &str))] = &[
+        (("Hamburg", "DE"), ("Southampton", "GB")),
+        (("Manaus", "BR"), ("Bridgetown", "BB")),
+        (("Montreal", "CA"), ("Halifax", "CA")),
+        (("Istanbul", "TR"), ("Piraeus (Athens)", "GR")),
+        (("Sydney", "AU"), ("Auckland", "NZ")),
+        (("Venice", "IT"), ("Dubrovnik", "HR")),
+        (("Geiranger", "NO"), ("Bergen", "NO")),
+        (("Seattle", "US"), ("Juneau", "US")),
+        (("Miami", "US"), ("Nassau", "BS")),
+        (("Southampton", "GB"), ("Barcelona", "ES")),
     ];
 
-    fn port_named(name: &str) -> &'static Port {
+    fn port_named((name, country): (&str, &str)) -> &'static Port {
         world()
             .ports
             .iter()
-            .find(|p| p.name == name)
-            .unwrap_or_else(|| panic!("port {:?} not in fixture", name))
+            .find(|p| p.name == name && p.country == country)
+            .unwrap_or_else(|| panic!("port {:?} ({}) not in fixture", name, country))
     }
 
     /// The line the map draws must start and end at the berth. Anything else
@@ -478,8 +473,9 @@ mod tests {
         let mut router = crate::router::Router::new(w.graph.node_count);
         let mut bad = Vec::new();
 
-        for (a, b) in ROUTE_CASES {
-            let (pa, pb) = (port_named(a), port_named(b));
+        for &(ka, kb) in ROUTE_CASES {
+            let (pa, pb) = (port_named(ka), port_named(kb));
+            let (a, b) = (ka.0, kb.0);
             let Some(r) = crate::server::route_pipeline(
                 &w.graph, &w.classifier, &mut router,
                 [pa.lon, pa.lat], [pb.lon, pb.lat], 5.0,
@@ -511,8 +507,9 @@ mod tests {
         let mut router = crate::router::Router::new(w.graph.node_count);
         let mut bad = Vec::new();
 
-        for (a, b) in ROUTE_CASES {
-            let (pa, pb) = (port_named(a), port_named(b));
+        for &(ka, kb) in ROUTE_CASES {
+            let (pa, pb) = (port_named(ka), port_named(kb));
+            let (a, b) = (ka.0, kb.0);
             let Some(r) = crate::server::route_pipeline(
                 &w.graph, &w.classifier, &mut router,
                 [pa.lon, pa.lat], [pb.lon, pb.lat], 5.0,
