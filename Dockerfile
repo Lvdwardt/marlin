@@ -7,12 +7,12 @@ WORKDIR /build
 COPY rust/Cargo.toml rust/Cargo.lock ./
 RUN mkdir src && \
     echo 'fn main() { println!("dummy"); }' > src/main.rs && \
-    cargo build --release 2>/dev/null || true && \
+    cargo build --release --locked 2>/dev/null || true && \
     rm -rf src
 
 # Build the real binary
 COPY rust/src/ src/
-RUN touch src/main.rs && cargo build --release
+RUN touch src/main.rs && cargo build --release --locked
 
 # ── Stage 2: Minimal runtime ─────────────────────────────────────────────────
 FROM debian:bookworm-slim
