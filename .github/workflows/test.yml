@@ -5,7 +5,10 @@ on:
     paths:
       - 'rust/**'
       - 'data/waterways*.geojson'
+      - 'Dockerfile'
       - '.github/workflows/test.yml'
+      - '.github/workflows/docker.yml'
+      - '.github/workflows/generate-graph.yml'
   workflow_call:
 
 jobs:
@@ -17,7 +20,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95'
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2

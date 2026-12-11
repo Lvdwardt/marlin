@@ -84,7 +84,7 @@ jobs:
           echo "Graph: $(du -sh data/graph/sea-graph.json | cut -f1)"
 
       - name: Every port has a linked port node
-        run: cd rust && MARLIN_DATA=../data cargo test --release every_port_has_a_port_node -- --ignored
+        run: cd rust && MARLIN_DATA=../data cargo test --release --locked every_port_has_a_port_node -- --ignored
 
       - name: Compress graph
         run: |
