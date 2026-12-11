@@ -75,11 +75,14 @@ jobs:
       depth: '16'
     secrets: inherit
 
+  test:
+    uses: ./.github/workflows/test.yml
+
   build-and-push:
-    needs: [detect, regen]
+    needs: [detect, regen, test]
     # Run after detect always, and after regen unless it actually failed. When
     # regen is skipped (runtime-only change) we build with the existing graph.
-    if: ${{ always() && needs.detect.result == 'success' && (needs.regen.result == 'success' || needs.regen.result == 'skipped') }}
+    if: ${{ always() && needs.detect.result == 'success' && needs.test.result == 'success' && (needs.regen.result == 'success' || needs.regen.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -40,7 +40,7 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
 
       - name: Build marlin binary
-        run: cd rust && cargo build --release
+        run: cd rust && cargo build --release --locked
 
       - name: Fetch cached land data from release
         env:
