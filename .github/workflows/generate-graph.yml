@@ -40,7 +40,7 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
 
       - name: Build marlin binary
-        run: cd rust && cargo build --release
+        run: cd rust && cargo build --release --locked
 
       - name: Fetch cached land data from release
         env:
@@ -84,7 +84,7 @@ jobs:
           echo "Graph: $(du -sh data/graph/sea-graph.json | cut -f1)"
 
       - name: Every port has a linked port node
-        run: cd rust && MARLIN_DATA=../data cargo test --release every_port_has_a_port_node -- --ignored
+        run: cd rust && MARLIN_DATA=../data cargo test --release --locked every_port_has_a_port_node -- --ignored
 
       - name: Compress graph
         run: |
