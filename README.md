@@ -1,37 +1,238 @@
-# 🌊 Marlin
+# Marlin
 
-Generates realistic-looking maritime routes between any two ports on Earth for display on maps. Routes avoid land, traverse canals (Suez, Panama), and produce smooth, map-ready GeoJSON polylines.
+Realistic sea routes between any two points on Earth, as GeoJSON you can draw on a map.
 
-## Prerequisites
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Build](https://github.com/Lvdwardt/marlin/actions/workflows/docker.yml/badge.svg)](https://github.com/Lvdwardt/marlin/actions/workflows/docker.yml)
+[![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange.svg)](rust/Cargo.toml)
 
-### Land Data
+![Marlin routes: Southampton to New York, Barcelona to Singapore through the Suez Canal, Miami to Los Angeles through the Panama Canal](docs/images/routes.png)
 
-The routing graph is built from land polygon data. You need to download land data before generating the graph:
+<sub>Three routes from the current graph at penalty 8: Southampton to New York (5,789 km), Barcelona to Singapore through Suez (12,468 km) and Miami to Los Angeles through Panama (8,045 km). Routes © OpenStreetMap contributors. Land outline: Natural Earth.</sub>
 
-**Recommended: OSM Land Polygons (high fidelity, ~313MB)**
+Marlin is a maritime router written in Rust. Give it two coordinates and it returns a line that stays off land, takes the Suez and Panama canals, follows the lanes cruise ships actually sail, reaches up rivers and fjords to the berth, and is smooth enough to draw as is. It is built for maps, not navigation.
+
+## Used by
+
+Marlin powers the cruise route maps on [Cruisello](https://cruisello.com), a cruise price comparison site. Every itinerary map there is a Marlin route.
+
+[![A seven-night Caribbean itinerary on Cruisello: Port Canaveral, Costa Maya, Roatan, Cozumel and Great Stirrup Cay](docs/images/cruisello-route-map.png)](https://cruisello.com/cruises/cobalt-shallows-roatan-cozumel-costa-maya~NCL-EPIC-20270131-7)
+
+<sub>A Norwegian Epic itinerary on [cruisello.com](https://cruisello.com/cruises/cobalt-shallows-roatan-cozumel-costa-maya~NCL-EPIC-20270131-7). Map data © OpenStreetMap contributors.</sub>
+
+Using Marlin somewhere? Open an issue or a PR and add it here.
+
+## Quick start
+
+You need about 3 GB of free memory. The server holds the whole graph in RAM.
+
+### Docker
 
 ```bash
-# Download from OpenStreetMap
-curl -L "https://osmdata.openstreetmap.de/download/simplified-land-polygons-complete-3857.zip" -o /tmp/land.zip
-
-# Or generate the GeoJSON from Natural Earth (smaller, ~17MB, lower resolution):
-# Download ne_10m_land from https://www.naturalearthdata.com/downloads/10m-physical-vectors/
+docker run --rm -p 3001:3001 ghcr.io/lvdwardt/marlin:latest
 ```
 
-Place the GeoJSON file as `data/osm_land_simplified.geojson.json` (preferred) or `data/ne_10m_land.geojson.json` (fallback).
+The image ships the graph and land data, so it serves as soon as it starts. It is built for `linux/amd64`; on Apple Silicon add `--platform linux/amd64`.
 
-The server will automatically use the OSM file if present, falling back to Natural Earth.
+### From source
 
-**Full-detail coastline near ports.** The simplified polygons fill dock basins
-and drop moles and islets. `build-detail` cuts the full-detail
-`land-polygons-split-4326` shapefile down to cells within 20km of a port in
-`rust/tests/fixtures/ports.json`, 5km of a corridor or canal and 2km of an AIS
-lane. Outside those cells it keeps the convex hull of every islet under 0.05°
-that the simplified set drops and that lies more than 0.1km off it. It writes
-`data/land-detail.bin` (about 235MB). When that file sits next to the land file,
-every exact land test answers from it inside those cells and adds the islets
-everywhere else; the raster stays on the simplified set. Rebuild it after the
-port fixture, the corridors or the lanes change.
+Download the prebuilt graph and land polygons from the [`graph-depth-16` release](https://github.com/Lvdwardt/marlin/releases/tag/graph-depth-16) (125 MB compressed), then build and serve:
+
+```bash
+git clone https://github.com/Lvdwardt/marlin && cd marlin
+mkdir -p data/graph
+base=https://github.com/Lvdwardt/marlin/releases/download/graph-depth-16
+curl -L $base/sea-graph.json.gz | gunzip > data/graph/sea-graph.json
+curl -L $base/osm_land_simplified.geojson.json.gz | gunzip > data/osm_land_simplified.geojson.json
+
+cd rust
+cargo build --release
+./target/release/marlin serve ../data
+```
+
+The first start rasterises the land polygons and caches the result next to them. After that the server is ready in about 5 seconds.
+
+### Your first route
+
+Miami to Nassau:
+
+```bash
+curl "http://localhost:3001/route?from=-80.174,25.7789&to=-77.3431,25.0786&geometry=final"
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [{
+    "type": "Feature",
+    "geometry": {
+      "type": "LineString",
+      "coordinates": [[-80.174, 25.7789], [-80.122, 25.7604], "...", [-77.3431, 25.0786]]
+    },
+    "properties": {
+      "name": "final", "color": "#ff4444", "pointCount": 596,
+      "distanceKm": 369, "nodesExplored": 3163, "timeMs": 1
+    }
+  }]
+}
+```
+
+Coordinates are `lon,lat`. Open http://localhost:3001/viewer to click routes on a map.
+
+## Features
+
+- **Land avoidance.** Graph edges, simplification and smoothing are all tested against the land polygons, not only a raster, so a line does not cut across an island or a mole narrower than a raster cell.
+- **Canals.** The Suez and Panama canals are built into the graph as traced waypoints.
+- **Rivers, fjords and harbours.** 92 corridors in [`data/waterways.geojson`](data/waterways.geojson) open water the coastline data closes: the Elbe to Hamburg, the Amazon to Manaus, the Norwegian fjords, Sydney Harbour, the Inside Passage.
+- **AIS lanes.** Where land is close, routes prefer the lanes cruise ships actually sail, built from AIS position reports. Open ocean stays on the shortest path.
+- **Coastal penalty.** A tunable cost for the tightest coastal water keeps routes off the coast in narrow seas without sending them far offshore around every headland.
+- **Port snapping.** Any coordinate snaps to the nearest graph node it can reach over open water, so a port on the wrong side of an island still gets a clean line. The 654 ports in [`rust/tests/fixtures/ports.json`](rust/tests/fixtures/ports.json) are nodes in the graph, so their routes start at the berth.
+- **Smooth output.** Line-of-sight simplification and land-constrained Chaikin smoothing turn the raw grid path into a line that looks sailed.
+- **GeoJSON out.** A `FeatureCollection` of `LineString`s, ready for MapLibre, Mapbox, Leaflet or anything else that reads GeoJSON. Lines that cross the antimeridian keep continuous longitudes.
+- **Multi-leg itineraries.** One request routes a whole cruise and joins the legs.
+- **Fast.** The search is A* with landmark lower bounds (ALT) and a radix heap. Recent legs and port snaps are cached.
+
+Measured on an Apple M4 Pro with the release build and the depth-16 graph, first request for each pair, default penalty:
+
+| Route | Distance | Time |
+|---|---:|---:|
+| Miami to Nassau | 369 km | 1 ms |
+| Miami to Los Angeles (Panama) | 8,044 km | 7 ms |
+| Southampton to New York | 5,789 km | 16 ms |
+| Barcelona to Singapore (Suez) | 12,476 km | 38 ms |
+
+## How it works
+
+```
+ land polygons (OSM) ──┐
+ river and fjord       ├─► land raster (0.02°) ──► quadtree, depth 16 ──► merge open-ocean cells
+ corridors carved in ──┘     + exact polygon tests        │
+                                                          ▼
+                       graph: one node per water cell, edges between neighbours
+                       + canal waypoints + corridor chains + AIS lane chains + port nodes
+                                                          │
+ request: from, to ──► snap to water ──► A* (ALT) ──► line-of-sight ──► Chaikin ──► GeoJSON
+```
+
+1. **Land.** The simplified OSM land polygons are rasterised once into an 18,000 × 9,000 bit grid (about 2.2 km cells) for fast tests. Below that size Marlin tests against the polygon rings themselves, which is what resolves the Bosphorus and the Norwegian fjords.
+2. **Quadtree.** The world is split into cells down to depth 16. Cells that touch land keep splitting; open-ocean cells far from land are merged back into large ones. Every water cell becomes a graph node.
+3. **Graph.** Neighbouring cells are joined by edges that pass the land test. Canal waypoints, river and fjord corridors, AIS lanes and the port fixture are added as chains of nodes. The released graph has 7,980,387 nodes and 20,208,663 edges, stored in CSR form.
+4. **Search.** A* with eight landmarks finds the cheapest path. An edge costs its length, more in the tightest coastal cells (the penalty) and 0.7 of its length on an AIS lane.
+5. **Drawing.** Douglas-Peucker and line-of-sight passes drop the grid's stair steps where the chord stays in water, and four rounds of Chaikin smoothing round the corners without letting them touch land.
+
+## API
+
+The server listens on port 3001 (set `PORT` to change it) and allows any origin.
+
+| Endpoint | Input | Returns |
+|---|---|---|
+| `GET /route` | `from=lon,lat`, `to=lon,lat`, optional `penalty`, optional `geometry` | One route |
+| `POST /route/multi` | JSON body `{"ports": [[lon, lat], ...], "penalty": 8, "geometry": "final"}`, two or more ports | All legs joined into one line |
+| `GET /viewer` | | A map page for trying routes (also at `/`) |
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `penalty` | `5.0` | Cost multiplier for edges in the tightest coastal cells. Higher keeps routes further off the coast in narrow water. Cruisello uses 8. |
+| `geometry` | `all` | `final` returns only the smoothed line. `all` also returns the raw A* path (`raw`) and the line-of-sight simplification (`los`). |
+
+Each feature's `properties` has `name` (`raw`, `los` or `final`), a suggested `color` and `pointCount`. The first feature also carries the summary: `distanceKm` (length of the smoothed line), `nodesExplored`, `timeMs` and, for `/route/multi`, `legs`.
+
+Malformed coordinates or an unknown `geometry` return `400` with `{"error": "..."}`. When no route exists the response is `200` with `{"error": "No route found"}` (or `"No route for leg N"`).
+
+```bash
+curl -X POST http://localhost:3001/route/multi \
+  -H "Content-Type: application/json" \
+  -d '{"ports": [[-1.40006, 50.8911], [2.17252, 41.3499], [12.5, 41.9]], "geometry": "final"}'
+```
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `3001` | HTTP port |
+| `MARLIN_ROUTERS` | CPU count, at most 4 | Concurrent searches. Each holds 16 bytes per graph node, about 128 MB. |
+| `MARLIN_CACHE_DIR` | system temp dir | Where the land raster cache goes when the data directory is read-only |
+
+## CLI
+
+| Command | What it does |
+|---|---|
+| `marlin serve [data-dir]` | Start the HTTP server |
+| `marlin generate [depth] [data-dir]` | Build the routing graph from the land data (default depth 16) |
+| `marlin warm [data-dir]` | Build the land raster cache ahead of serving |
+| `marlin build-detail <land_polygons.shp> [data-dir]` | Cut the full-detail OSM coastline down to the areas near ports, corridors and lanes |
+| `marlin find-channels [data-dir]` | Search the exact coastline for channels to ports the graph cannot reach |
+| `marlin audit [ports.json] [data-dir]` | Report how far each port snaps to the graph (`--write-baseline` freezes the result) |
+| `marlin bench <pairs.json> [data-dir] [out.jsonl]` | Time a list of route pairs |
+
+`data-dir` defaults to `../data`, which is right when you run from `rust/`.
+
+## Data and attribution
+
+| Data | Source | License |
+|---|---|---|
+| Land polygons, and the graph built from them | [OpenStreetMap](https://www.openstreetmap.org) via [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/data/land-polygons.html) | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/) |
+| River and fjord corridors | Traced through OpenStreetMap water ([OpenFreeMap](https://openfreemap.org) tiles) and [Natural Earth](https://www.naturalearthdata.com) rivers | ODbL / public domain |
+| Fallback land, README basemap | [Natural Earth](https://www.naturalearthdata.com) | Public domain |
+
+**What you have to credit.** Routes from the standard graph are derived from OpenStreetMap data. The ODbL treats a map or image that shows them as a Produced Work, which must credit OpenStreetMap. Wherever you display Marlin routes, show:
+
+> © OpenStreetMap contributors
+
+linked to https://www.openstreetmap.org/copyright. If your basemap already comes from OpenStreetMap, its attribution covers this too. The [OSM attribution guidelines](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines) explain where it can go. If you publish the route data itself, rather than a picture of it, the ODbL's share-alike terms apply to that database.
+
+This is a summary, not legal advice.
+
+## License
+
+The code is MIT. See [LICENSE](LICENSE). The data has its own licenses, listed above.
+
+### If you use Marlin
+
+You don't have to, but if Marlin draws routes for you, we would love a credit in your map's attribution:
+
+> Routes by [Marlin](https://github.com/Lvdwardt/marlin) · [Cruisello](https://cruisello.com)
+
+MapLibre GL JS or Mapbox GL JS:
+
+```js
+const map = new maplibregl.Map({
+  container: "map",
+  style: "https://tiles.openfreemap.org/styles/liberty",
+  attributionControl: {
+    customAttribution:
+      'Routes by <a href="https://github.com/Lvdwardt/marlin">Marlin</a> · <a href="https://cruisello.com">Cruisello</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  },
+});
+```
+
+For Mapbox GL JS, use `mapboxgl.Map` and pass the same string as `customAttribution` on a `mapboxgl.AttributionControl`.
+
+Leaflet:
+
+```js
+map.attributionControl.addAttribution(
+  'Routes by <a href="https://github.com/Lvdwardt/marlin">Marlin</a> · <a href="https://cruisello.com">Cruisello</a>'
+);
+```
+
+Leaflet's OpenStreetMap tile layers already carry the OSM credit. If yours does not, add it to the same string.
+
+## Building your own graph
+
+The prebuilt graph is enough to serve routes. Build your own when you change the land data, the ports, the corridors or the graph code.
+
+**Land data.** Marlin reads `data/osm_land_simplified.geojson.json` and falls back to `data/ne_10m_land.geojson.json` (Natural Earth) when it is missing. osmdata.openstreetmap.de publishes the simplified OSM polygons only in EPSG:3857, so reproject them to GeoJSON in EPSG:4326:
+
+```bash
+curl -L https://osmdata.openstreetmap.de/download/simplified-land-polygons-complete-3857.zip -o /tmp/land.zip
+unzip -q /tmp/land.zip -d /tmp/land
+ogr2ogr -f GeoJSON -t_srs EPSG:4326 -lco COORDINATE_PRECISION=6 \
+  data/osm_land_simplified.geojson.json \
+  /tmp/land/simplified-land-polygons-complete-3857/simplified_land_polygons.shp
+```
+
+The [Refresh Land Data workflow](.github/workflows/refresh-land-data.yml) does the same and also caches the files on the release.
+
+**Full-detail coastline near ports.** The simplified polygons fill dock basins and drop moles and islets. `build-detail` cuts the full-detail `land-polygons-split-4326` shapefile (932 MB zipped) down to cells within 20 km of a port in `rust/tests/fixtures/ports.json`, 5 km of a corridor or canal and 2 km of an AIS lane. Outside those cells it keeps the convex hull of every islet under 0.05° that the simplified set drops and that lies more than 0.1 km off it. It writes `data/land-detail.bin` (about 235 MB). When that file sits next to the land file, every exact land test answers from it inside those cells and adds the islets everywhere else; the raster stays on the simplified set. The release has a prebuilt copy, `land-detail.bin.gz`. Rebuild it after the port fixture, the corridors or the lanes change.
 
 ```bash
 curl -L https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip -o /tmp/split.zip
@@ -39,99 +240,33 @@ unzip -q /tmp/split.zip -d /tmp
 cd rust && ./target/release/marlin build-detail /tmp/land-polygons-split-4326/land_polygons.shp ../data
 ```
 
-The land raster is cached next to the land file, or in `MARLIN_CACHE_DIR` (the
-system temp dir by default) when that directory is read-only. `marlin warm
-[data-dir]` builds the cache ahead of serving; the Docker image runs it at build
-time.
-
-## Quick Start
+**Graph.** Run from `rust/` (or the repo root) so `generate` finds the port fixture:
 
 ```bash
-# Build (requires Rust)
-cd rust && cargo build --release
-
-# Generate the routing graph (one-time, ~5 min for depth 16)
-./target/release/marlin generate 16 ../data
-
-# Start the server
-./target/release/marlin serve ../data
+cd rust && ./target/release/marlin generate 16 ../data
 ```
 
-Open http://localhost:3001/viewer to visualize routes.
+This writes `data/graph/sea-graph.json` (about 670 MB). A push to `main` that changes graph-shaping code or data regenerates it in CI and uploads it to the release.
 
-## API
+The land raster is cached next to the land file, or in `MARLIN_CACHE_DIR` when that directory is read-only. `marlin warm [data-dir]` builds the cache ahead of serving; the Docker image runs it at build time.
 
-### `GET /route?from=lon,lat&to=lon,lat`
+### Waterway corridors
 
-Find a route between two points. Optional `penalty` (default 5.0) is the cost
-multiplier for edges in the tightest coastal cells (depth ratio above 0.9);
-higher values keep routes off the coast in narrow water without pushing them
-offshore around every headland.
+OSM land polygons are derived from the coastline, and the simplified set also closes estuaries and harbours. Ports above that line have no water anywhere near them at any graph resolution: Hamburg on the Elbe, Manaus 1,000 km up the Amazon, Sydney inside its own harbour.
 
-```bash
-curl "http://localhost:3001/route?from=-1.4,50.9&to=2.17,41.38&penalty=8"
-```
+`data/waterways.geojson` lists those channels as LineStrings. The classifier paints each one into the land raster as water before the quadtree is built, so ordinary cells form along it and the graph builder wires them up like any other coastal water.
 
-Returns GeoJSON FeatureCollection with `raw`, `los` (line-of-sight simplified), and `final` (smoothed) paths.
-`distanceKm` is the geodesic length of the `final` line.
+The raster carves `halfWidthKm` + 1.1 km so a cell straddling the bank still counts as water. That band is wider than the channel, so the graph also lays a chain of nodes 0.5 km apart down each centreline, linked to clear cells within 3 km. Cells that are only water because of the carve get the deepest depth and pay the full coastal penalty, so routes take the chain. Graph edges and drawn lines (simplification, smoothing, port links) count corridor water only within `halfWidthKm`, and at most 150 m of the centreline, so a cell-to-cell edge cannot cut a bend.
 
-Pass `geometry=final` to get only the `final` feature, carrying the summary
-properties. `geometry=all` (the default) keeps the three-feature response.
-
-### `POST /route/multi`
-
-Multi-leg route (cruise itinerary).
-
-```bash
-curl -X POST http://localhost:3001/route/multi \
-  -H "Content-Type: application/json" \
-  -d '{"ports": [[-1.4, 50.9], [2.17, 41.38], [12.5, 41.9]], "penalty": 8}'
-```
-
-Takes `"geometry": "final"` the same way.
-
-Requests run in parallel on a pool of routers, one per thread. `MARLIN_ROUTERS`
-sets the pool size (default: CPU count, at most 4); each router holds 16
-bytes of scratch per graph node, about 120MB on the depth-16 graph.
-
-## Waterway corridors
-
-OSM land polygons are derived from the coastline, and the simplified set this
-uses also closes estuaries and harbours. Ports above that line have no water
-anywhere near them at any graph resolution: Hamburg on the Elbe, Manaus 1,000km
-up the Amazon, Sydney inside its own harbour.
-
-`data/waterways.geojson` lists those channels as LineStrings. The classifier
-paints each one into the land raster as water before the quadtree is built, so
-ordinary cells form along it and the graph builder wires them up like any other
-coastal water.
-
-The raster carves `halfWidthKm` + 1.1km so a cell straddling the bank still
-counts as water. That band is wider than the channel, so the graph also lays a
-chain of nodes 0.5km apart down each centreline, linked to clear cells within
-3km. Cells that are only water because of the carve get the deepest depth and
-pay the full coastal penalty, so routes take the chain. Graph edges and drawn
-lines (simplification, smoothing, port links) count corridor water only within
-`halfWidthKm`, and at most 150m of the centreline, so a cell-to-cell edge
-cannot cut a bend.
-
-That only applies where the land polygons fill the channel, as they do a river.
-A stretch of corridor whose centreline is water in the full-detail coastline (a
-fjord, strait or harbour) is carved into the raster so cells form, but points,
-edges and drawn lines there follow the coastline itself.
+That only applies where the land polygons fill the channel, as they do a river. A stretch of corridor whose centreline is water in the full-detail coastline (a fjord, strait or harbour) is carved into the raster so cells form, but points, edges and drawn lines there follow the coastline itself.
 
 ```json
 {"type": "Feature",
- "properties": {"name": "Hamburg — Elbe", "port": "Hamburg", "halfWidthKm": 1.2},
+ "properties": {"name": "Hamburg - Lower Elbe", "port": "Hamburg", "halfWidthKm": 1.2},
  "geometry": {"type": "LineString", "coordinates": [[10.005, 53.539], ...]}}
 ```
 
-Every corridor follows real water. `scripts/trace-corridor.py` draws each one
-through the OSM water polygons (the `water` layer of the OpenFreeMap vector
-tiles: sea from the coastline plus every river, lake and dock), holding
-mid-channel, from the port pin to the corridor's seaward end. Downloads are
-cached in `data/.cache/` (gitignored), and the scripts declare their own
-dependencies, so they run with [uv](https://docs.astral.sh/uv/) and nothing else:
+Every corridor follows real water. `scripts/trace-corridor.py` draws each one through the OSM water polygons (the `water` layer of the OpenFreeMap vector tiles: sea from the coastline plus every river, lake and dock), holding mid-channel, from the port pin to the corridor's seaward end. Downloads are cached in `data/.cache/` (gitignored), and the scripts declare their own dependencies, so they run with [uv](https://docs.astral.sh/uv/) and nothing else:
 
 ```bash
 uv run scripts/trace-corridor.py "Flåm channel"           # redraw one corridor
@@ -140,12 +275,9 @@ uv run scripts/trace-corridor.py --add "Bordeaux - Garonne and Gironde" Bordeaux
 uv run scripts/build-waterways.py                         # splice curated corridors into waterways.geojson
 ```
 
-Where the shortest water path picks the wrong channel, give the feature a
-`via` list of `[lon, lat]` points (Quebec City takes the south channel past
-Île d'Orléans this way) and trace it again.
+Where the shortest water path picks the wrong channel, give the feature a `via` list of `[lon, lat]` points (Quebec City takes the south channel past Île d'Orléans this way) and trace it again.
 
-Fjords and straits the raster cannot see can also be found against the exact
-land geometry, which writes `data/waterways-channels.geojson`:
+Fjords and straits the raster cannot see can also be found against the exact land geometry, which writes `data/waterways-channels.geojson`:
 
 ```bash
 cd rust && cargo run --release -- find-channels
@@ -157,34 +289,22 @@ cd rust && cargo run --release -- find-channels
 |---|---|---|
 | `waterways-manual.geojson` | curated, traced | everything |
 | `waterways-channels.geojson` | `find-channels`, traced | generated |
-| `waterways.geojson` | generated output | — |
+| `waterways.geojson` | generated output | nothing |
 
-By default it only re-splices the first two into `waterways.geojson` and keeps
-the generated corridors, so a curated edit needs no downloads. After the port
-fixture changes, regenerate the port corridors too:
+By default it only re-splices the first two into `waterways.geojson` and keeps the generated corridors, so a curated edit needs no downloads. After the port fixture changes, regenerate the port corridors too:
 
 ```bash
 cd rust && cargo build --release && cd ..
 uv run scripts/build-waterways.py --regenerate
 ```
 
-That builds a corridor-free land raster with the router (`marlin generate 1`)
-and fetches the Natural Earth river centerlines, both once, into `data/.cache/`.
+That builds a corridor-free land raster with the router (`marlin generate 1`) and fetches the Natural Earth river centerlines, both once, into `data/.cache/`.
 
-Every run then checks each corridor against the OSM water and fails if its
-centreline crosses more than 0.3 km of land (the first 0.6 km from the pin is
-ignored, berths sit on the quay). A lock or dam the water polygons stop at can
-raise its own limit with a `landOkKm` property. The same check runs in CI as
-`scripts/test_waterways.py`. Never edit `waterways.geojson` by hand; it is
-overwritten. Changing it invalidates the cached raster automatically, and a
-push to main that touches `data/` regenerates the graph.
+Every run then checks each corridor against the OSM water and fails if its centreline crosses more than 0.3 km of land (the first 0.6 km from the pin is ignored, berths sit on the quay). A lock or dam the water polygons stop at can raise its own limit with a `landOkKm` property. The same check runs in CI as `scripts/test_waterways.py`. Never edit `waterways.geojson` by hand; it is overwritten. Changing it invalidates the cached raster automatically, and a push to main that touches `data/` regenerates the graph.
 
-## AIS shipping lanes
+### AIS shipping lanes
 
-The shortest water path is often not the one ships take: inside passage
-fjords, Bahamas banks, harbour approaches. `data/ais-lanes.geojson.gz` holds
-the lanes cruise ships actually sail, built from AIS
-fixes of about 200 cruise ships by `scripts/ais_lanes.py`:
+The shortest water path is often not the one ships take: inside passage fjords, Bahamas banks, harbour approaches. `data/ais-lanes.geojson.gz` holds the lanes cruise ships actually sail, built from AIS fixes of about 200 cruise ships by `scripts/ais_lanes.py`:
 
 ```bash
 uv run scripts/ais_lanes.py all --tracks /path/to/track-cache
@@ -198,19 +318,9 @@ its `passages`. `export` also writes only the coastal stretches: geometry
 further than a 0.25° tile from land never reaches the graph, so it is not
 stored. Work files land in `data/.cache/ais`.
 
-The graph builder keeps lanes with at least 10 passages, and only where land
-lies within about 25km. Open sea stays on great circles. Lane nodes sit 1km
-apart, each segment passes the exact land test, and each node links to clear
-cells within 2km. Graph edges within 1km of a lane cost 0.8 of their length,
-and lane edges cost 0.7 at query time (`LANE_COST`), so a route follows a lane
-where one exists. Line-of-sight and Douglas-Peucker may only drop a lane node
-when the new chord stays within 0.3km of it. `build-detail` gives every lane
-2km of full-detail land on each side.
+The graph builder keeps lanes with at least 10 passages, and only where land lies within about 25 km. Open sea stays on great circles. Lane nodes sit 1 km apart, each segment passes the exact land test, and each node links to clear cells within 2 km. Graph edges within 1 km of a lane cost 0.8 of their length, and lane edges cost 0.7 at query time (`LANE_COST`), so a route follows a lane where one exists. Line-of-sight and Douglas-Peucker may only drop a lane node when the new chord stays within 0.3 km of it. `build-detail` gives every lane 2 km of full-detail land on each side.
 
-`scripts/check_ais.py` scores routes against the traffic grid: the share of
-the line more than 2km from any cell two hulls used, and the worst deviation.
-A pair passes at 5km or less. With `--ais-ref` it also compares the length
-against a reference router.
+`scripts/check_ais.py` scores routes against the traffic grid: the share of the line more than 2 km from any cell two hulls used, and the worst deviation. A pair passes at 5 km or less. With `--ais-ref` it also compares the length against a reference router.
 
 ```bash
 uv run scripts/check_ais.py http://localhost:3001 --pairs rust/tests/fixtures/ais-pairs.json
@@ -237,30 +347,22 @@ The port audit needs the full graph and land data, so it is behind `--ignored`:
 cd rust && cargo test --release -- --ignored
 ```
 
-It checks every port in `rust/tests/fixtures/ports.json` (exported from the
-cruisello database by `scripts/export-ports.sh`):
+It checks every port in `rust/tests/fixtures/ports.json`:
 
 | Test | Asserts |
 |---|---|
 | `every_port_has_a_clear_connector` | the port attaches to the graph over open water, so the drawn line reaches the pin |
-| `every_port_snaps_within_budget` | the attach point is within 100m of the port |
+| `every_port_snaps_within_budget` | the attach point is within 100 m of the port |
 | `no_port_sits_beside_stranded_water` | no port has closer water in a component the router never indexes |
 | `raster_cannot_see_the_bosphorus` | pins the raster blind spot the exact test exists to cover |
 | `no_port_snap_regressed_against_baseline` | no port got worse than `tests/fixtures/snap-baseline.json` |
 | `is_land_precise_matches_known_geography` | the exact land test resolves the Bosphorus, Dardanelles and fjords |
 
-`every_port_has_a_port_node` also runs in the graph workflow: a port the graph
-could not link fails the regeneration.
+`every_port_has_a_port_node` also runs in the graph workflow: a port the graph could not link fails the regeneration.
 
 ### Route regression check
 
-`rust/tests/fixtures/route-pairs.json` holds every back-to-back port pair in
-real itineraries, exported read-only from the cruisello database, and
-`regression-pairs.json` the problems a sweep of main (9803d8e) found among
-them, clustered, plus named cases. `scripts/route_check.py` judges routes
-against real OSM water: a land check fails on any dry stretch of 0.1km or more
-that is not a berth of up to 0.5km at either end. An arc fails when the
-penalty 8 line strays over 60km from the penalty 1 line and is over 2% longer.
+`rust/tests/fixtures/route-pairs.json` holds every back-to-back port pair in real Cruisello itineraries, and `regression-pairs.json` the problems a sweep of main (9803d8e) found among them, clustered, plus named cases. `scripts/route_check.py` judges routes against real OSM water: a land check fails on any dry stretch of 0.1 km or more that is not a berth of up to 0.5 km at either end. An arc fails when the penalty 8 line strays over 60 km from the penalty 1 line and is over 2% longer.
 
 ```bash
 uv run scripts/route_check.py score http://localhost:3001          # PASS/FAIL per cluster
@@ -276,74 +378,12 @@ cd rust && cargo run --release -- audit
 # --write-baseline freezes the current result as the regression baseline
 ```
 
-## Architecture
+## Contributing
 
-```
-┌─────────────────────────────────────────────┐
-│  GeoJSON land polygons (OSM / NE)           │
-│  + waterways.geojson corridors carved in    │
-│  ↓                                          │
-│  Quadtree subdivision (adaptive depth 16)   │
-│  ↓                                          │
-│  Coarsening (merge open-ocean cells)        │
-│  ↓                                          │
-│  Adjacency graph (CSR format)               │
-│  + Canal waypoints (Suez, Panama)           │
-│  + One node per port, linked over open water│
-│  ↓                                          │
-│  A* pathfinding + coastal penalty           │
-│  ↓                                          │
-│  Line-of-sight simplification               │
-│  ↓                                          │
-│  Chaikin smoothing (land-constrained)       │
-└─────────────────────────────────────────────┘
-```
+Issues and pull requests are welcome. A bad route is the most useful bug report: include the `from` and `to` coordinates, the `penalty`, and what the line should do instead.
 
-**Key optimizations:**
-- **CSR graph** — cache-friendly edge traversal
-- **R-tree spatial index** — O(log n) nearest-node lookup
-- **Connected components** — always route on the main ocean graph
-- **Lazy raster cache** — `is_land()` becomes O(1) after first query per cell
-- **Douglas-Peucker compression** — reduces raw A* paths by 50%+
-- **Segmented bbox rejection** — skips open-ocean LOS checks entirely
-- **Canal injection** — manual waypoints for the Suez and Panama canals
-- **Port nodes** — every port is a graph node, so routes start at the berth
-- **Exact land test below 2.2km** — the quadtree uses ring geometry, not the
-  raster, once cells are smaller than a raster cell; that is what resolves the
-  Bosphorus and the Norwegian fjords
-- **Exact segment test** — graph edges, port links, bridges, simplification and
-  smoothing test each segment against the ring edges, so an island or mole
-  narrower than a raster cell still blocks it. A port link may leave the quay
-  over up to 1km of land, and each km of it costs 10km, so the router picks the
-  link that crosses the least. A port within 1.5km of a canal waypoint links to
-  it whatever the land data says, since lock chambers are land in the polygons
-- **Stranded ports** — piers in the full-detail coastline can cut a harbour
-  basin or river mouth off the main graph. A port whose node lands in such a
-  component gets the shortest clear link from it to the main graph within 5km,
-  or else one that hops at most 0.5km of land at the quay rate
+Before opening a PR, run `cd rust && cargo test`. If you touch corridors, run the corridor check above. If you change how the graph is built, say so in the PR: CI regenerates the graph on merge.
 
-## Performance
+---
 
-Depth 16 graph (~5.3M nodes, ~8.1M edges):
-
-| Route | Time |
-|-------|------|
-| Southampton → Barcelona | ~30ms |
-| Marseille → Shanghai (via Suez) | ~500ms |
-| Miami → Nassau | ~1ms |
-
-## Docker
-
-```bash
-# Build image (generates graph during build)
-docker build -t marlin .
-
-# Run
-docker run -p 3001:3001 marlin
-```
-
-> **Note:** The build downloads OSM land polygons (~873MB) and generates the routing graph during the image build. If you have `data/osm_land_simplified.geojson.json` locally, it'll use that instead (faster rebuild).
-
-## License
-
-MIT
+Built by Leon van de Wardt for [Cruisello](https://cruisello.com).
