@@ -8,7 +8,7 @@
     load    track cache (and/or CSV fixes) -> <work>/pts.npz
     grid    pts.npz -> <work>/cells.npz, a 0.004 deg grid of moving fixes (also check_ais.py's reference)
     lanes   cells.npz -> <work>/lanes.geojson, the skeleton of the busy cells
-    export  lanes.geojson -> data/ais-lanes.geojson.gz, lanes with >= --min-passages
+    export  lanes.geojson -> data/ais-lanes.geojson.gz, coastal stretches with >= --min-passages
     all     every step in order
 
     uv run scripts/ais_lanes.py all --tracks /path/to/track-cache --mask data/osm_land_simplified.geojson.json.raster
@@ -29,7 +29,7 @@ becomes the bundles inside it rather than one blob. Close 2-cell gaps, drop blob
 holes < 200 cells, skeletonise, trace branches, drop dangling spurs < 5 km, smooth (5-point moving
 average), simplify (0.0015 deg), clip to the tile.
 """
-import argparse, csv, gzip, json, os, sys
+import argparse, csv, gzip, json, math, os, sys
 
 import numpy as np
 
@@ -140,6 +140,56 @@ class Land:
         col = np.clip(((lon + 180.0) / self.CELL).astype(int), 0, self.COLS - 1)
         row = np.clip(((lat + 90.0) / self.CELL).astype(int), 0, self.ROWS - 1)
         return self.bits[row, col]
+
+
+class NearLand:
+    """Tiles holding land, mirroring rust/src/lanes.rs: a point is near land when
+    the 0.25 deg tile around it or one of the eight neighbours holds any land."""
+
+    TILE = 0.25
+    STEPS = 13
+
+    def __init__(self, land):
+        self.land = land
+        self.cols = int(360 / self.TILE)
+        self.rows = int(180 / self.TILE)
+        self.tiles = {}
+
+    def _tile_has_land(self, col, row):
+        if not 0 <= row < self.rows:
+            return False
+        lon = col * self.TILE - 180.0 + (np.arange(self.STEPS) + 0.5) * Land.CELL
+        lat = row * self.TILE - 90.0 + (np.arange(self.STEPS) + 0.5) * Land.CELL
+        return bool(self.land(np.repeat(lon[None, :], self.STEPS, 0), np.repeat(lat[:, None], self.STEPS, 1)).any())
+
+    def __call__(self, x, y):
+        col = math.floor((x + 180.0) / self.TILE)
+        row = math.floor((y + 90.0) / self.TILE)
+        for dc in (-1, 0, 1):
+            for dr in (-1, 0, 1):
+                key = ((col + dc) % self.cols, row + dr)
+                hit = self.tiles.get(key)
+                if hit is None:
+                    hit = self.tiles[key] = self._tile_has_land(*key)
+                if hit:
+                    return True
+        return False
+
+
+def coastal_span(coords, near, step_km=1.0):
+    """The part of a lane the graph builder can use: the segments with a point
+    within a tile of land, densified at step_km as rust/src/lanes.rs does."""
+    usable = []
+    for p, q in zip(coords, coords[1:]):
+        n = max(1, int(np.ceil(hav(p[0], p[1], q[0], q[1]) / step_km)))
+        t = np.arange(n) / n
+        pts = np.stack([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])], 1)
+        usable.append(any(near(x, y) for x, y in list(pts) + [q]))
+    idx = [i for i, ok in enumerate(usable) if ok]
+    if not idx:
+        return None
+    return coords[idx[0]:idx[-1] + 2]
+
 
 
 def cmd_grid(a):
@@ -280,8 +330,17 @@ def cmd_lanes(a):
 
 def cmd_export(a):
     g = json.load(open(os.path.join(a.work, "lanes.geojson")))
-    keep = [{"type": "Feature", "properties": {"passages": f["properties"]["passages"], "hulls": f["properties"]["hulls"]},
-             "geometry": f["geometry"]} for f in g["features"] if f["properties"]["passages"] >= a.min_passages]
+    near = NearLand(Land(a.mask))
+    keep = []
+    for f in g["features"]:
+        if f["properties"]["passages"] < a.min_passages:
+            continue
+        span = coastal_span(f["geometry"]["coordinates"], near)
+        if span is None:
+            continue
+        keep.append({"type": "Feature", "properties": {"passages": f["properties"]["passages"]},
+                     "geometry": {"type": "LineString",
+                                  "coordinates": [[round(x, 4), round(y, 4)] for x, y in span]}})
     keep.sort(key=lambda f: f["geometry"]["coordinates"][0])
     text = json.dumps({"type": "FeatureCollection", "features": keep}, separators=(",", ":"))
     with open(a.out, "wb") as fh:

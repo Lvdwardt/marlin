@@ -194,7 +194,9 @@ uv run scripts/ais_lanes.py all --csv ais_track_days.csv
 
 It grids fixes at 0.004°, counts passages and distinct hulls per cell, keeps
 the ridge of each traffic band and traces it into LineStrings. Each lane keeps
-its `passages` and `hulls`. Work files land in `data/.cache/ais`.
+its `passages`. `export` also writes only the coastal stretches: geometry
+further than a 0.25° tile from land never reaches the graph, so it is not
+stored. Work files land in `data/.cache/ais`.
 
 The graph builder keeps lanes with at least 10 passages, and only where land
 lies within about 25km. Open sea stays on great circles. Lane nodes sit 1km
