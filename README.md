@@ -128,6 +128,7 @@ The server listens on port 3001 (set `PORT` to change it) and allows any origin.
 |---|---|---|
 | `GET /route` | `from=lon,lat`, `to=lon,lat`, optional `penalty`, optional `geometry` | One route |
 | `POST /route/multi` | JSON body `{"ports": [[lon, lat], ...], "penalty": 8, "geometry": "final"}`, two or more ports | All legs joined into one line |
+| `POST /coast` | JSON body `{"line": [[lon, lat], ...], "stepKm": 2}`, a route line (2 to 50,000 points) | Nearest land off each side of the ship along the line |
 | `GET /viewer` | | A map page for trying routes (also at `/`) |
 
 | Parameter | Default | Meaning |
@@ -144,6 +145,16 @@ curl -X POST http://localhost:3001/route/multi \
   -H "Content-Type: application/json" \
   -d '{"ports": [[-1.40006, 50.8911], [2.17252, 41.3499], [12.5, 41.9]], "geometry": "final"}'
 ```
+
+### Coast profile
+
+`POST /coast` walks the line every `stepKm` (default 2, clamped to 0.5–50 and widened so a line never yields more than 40,000 samples). At each sample it casts three rays off each beam, at 60°, 90° and 120° from the heading, and steps outward 1 km at a time. The first land hit is that side's distance. Steps within 4 km use the exact polygons; farther ones use the raster.
+
+```json
+{"stepKm": 2, "maxKm": 25, "none": 255, "port": [3, 3, 4, 255], "starboard": [12, 11, 255, 255]}
+```
+
+`port[i]` and `starboard[i]` are whole kilometres to the nearest land at `i * stepKm` along the line, or `255` when there is none within 25 km. Port is the left side facing the direction of travel.
 
 | Environment variable | Default | Meaning |
 |---|---|---|
@@ -162,6 +173,7 @@ curl -X POST http://localhost:3001/route/multi \
 | `marlin find-channels [data-dir]` | Search the exact coastline for channels to ports the graph cannot reach |
 | `marlin audit [ports.json] [data-dir]` | Report how far each port snaps to the graph (`--write-baseline` freezes the result) |
 | `marlin bench <pairs.json> [data-dir] [out.jsonl]` | Time a list of route pairs |
+| `marlin coast <line.json> [data-dir] [step-km]` | Print the coast profile of a route line (a JSON array of `[lon, lat]`) |
 
 `data-dir` defaults to `../data`, which is right when you run from `rust/`.
 
