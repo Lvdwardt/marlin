@@ -16,6 +16,7 @@ mod landmarks;
 mod radix_heap;
 mod leg_cache;
 mod node_index;
+mod coast;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -35,6 +36,7 @@ async fn main() {
         "find-channels" => run_find_channels(&args),
         "build-detail" => run_build_detail(&args),
         "bench" => run_bench(&args),
+        "coast" => run_coast(&args),
         "warm" => {
             let data_dir = args.get(2).map(|s| s.as_str()).unwrap_or("../data");
             land::LandClassifier::load(&land_path(data_dir)).expect("Failed to load land data");
@@ -396,6 +398,23 @@ async fn run_generate(args: &[String]) {
         "\n✅ Done in {:.1}s — {} nodes, {} edges",
         elapsed, graph_output.node_count, graph_output.edge_count
     );
+}
+
+/// Print the coast profile of a route line, for checking `/coast` by eye.
+fn run_coast(args: &[String]) {
+    let line_path = args.get(2).expect("usage: marlin coast <line.json> [data-dir] [step-km]");
+    let data_dir = args.get(3).map(|s| s.as_str()).unwrap_or("../data");
+    let step = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(2.0);
+    let line: Vec<[f64; 2]> =
+        serde_json::from_str(&std::fs::read_to_string(line_path).expect("line file")).expect("line JSON");
+    let classifier = land::LandClassifier::load(&land_path(data_dir)).expect("Failed to load land data");
+    let t0 = Instant::now();
+    let p = coast::profile(&classifier, &line, step);
+    println!("{} samples every {} km in {:.1}ms", p.port.len(), p.step_km, t0.elapsed().as_secs_f64() * 1000.0);
+    let show = |d: u8| if d == coast::NONE { "  .".to_string() } else { format!("{d:3}") };
+    for (i, (a, b)) in p.port.iter().zip(&p.starboard).enumerate() {
+        println!("{:7.1} km  port {}  stbd {}", i as f64 * p.step_km, show(*a), show(*b));
+    }
 }
 
 fn run_bench(args: &[String]) {

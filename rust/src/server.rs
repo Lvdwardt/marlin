@@ -549,6 +549,44 @@ async fn multi_route_handler(
     (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
 }
 
+#[derive(Deserialize)]
+struct CoastBody {
+    line: Vec<[f64; 2]>,
+    #[serde(rename = "stepKm")]
+    step_km: Option<f64>,
+}
+
+/// Longest line a coast profile accepts, and most samples it will take.
+const COAST_MAX_POINTS: usize = 50_000;
+const COAST_MAX_SAMPLES: f64 = 40_000.0;
+
+/// Distance to the nearest land off each beam, sampled along a route line the
+/// caller already has (usually the `final` geometry of `/route/multi`).
+async fn coast_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<CoastBody>,
+) -> Response {
+    if body.line.len() < 2 || body.line.len() > COAST_MAX_POINTS {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Line needs 2 to 50000 points"})))
+            .into_response();
+    }
+    let length: f64 = body.line.windows(2).map(|w| haversine_km(w[0][0], w[0][1], w[1][0], w[1][1])).sum();
+    let step = body.step_km.unwrap_or(2.0).clamp(0.5, 50.0).max(length / COAST_MAX_SAMPLES);
+    let line = body.line;
+    let result = tokio::task::spawn_blocking(move || crate::coast::profile(&state.classifier, &line, step)).await;
+    match result {
+        Ok(p) => Json(serde_json::json!({
+            "stepKm": p.step_km,
+            "maxKm": crate::coast::MAX_KM,
+            "none": crate::coast::NONE,
+            "port": p.port,
+            "starboard": p.starboard,
+        }))
+        .into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": "Profile failed"}))).into_response(),
+    }
+}
+
 pub async fn run(state: Arc<AppState>) {
     let cors = CorsLayer::permissive();
 
@@ -557,6 +595,7 @@ pub async fn run(state: Arc<AppState>) {
         .route("/viewer", get(viewer_handler))
         .route("/route", get(route_handler))
         .route("/route/multi", post(multi_route_handler))
+        .route("/coast", post(coast_handler))
         .layer(cors)
         .with_state(state);
 
