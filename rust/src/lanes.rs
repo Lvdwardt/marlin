@@ -7,8 +7,14 @@ use std::io::Read;
 pub const LANES_FILE: &str = "ais-lanes.geojson.gz";
 
 /// A lane cruise ships actually sail, traced from AIS fixes by
-/// `scripts/ais_lanes.py`.
-pub type Lane = Vec<[f64; 2]>;
+/// `scripts/ais_lanes.py`, with how many distinct ship-days sailed it.
+#[derive(Clone, Debug)]
+pub struct Lane {
+    pub points: Vec<[f64; 2]>,
+    pub passages: u32,
+    /// A stretch out at sea, far from land (`coastal_runs`).
+    pub offshore: bool,
+}
 
 #[derive(Deserialize)]
 struct FeatureCollection {
@@ -48,9 +54,9 @@ pub fn load(path: &str, min_passages: u32) -> Result<Vec<Lane>, Box<dyn std::err
         .filter(|f| f.properties.passages >= min_passages)
         .map(|f| {
             let Geometry::LineString { coordinates } = f.geometry;
-            coordinates
+            Lane { points: coordinates, passages: f.properties.passages, offshore: false }
         })
-        .filter(|l| l.len() >= 2)
+        .filter(|l| l.points.len() >= 2)
         .collect())
 }
 
@@ -95,31 +101,50 @@ impl<'a> NearLand<'a> {
     }
 }
 
-/// The coastal stretches of `lanes`, densified to points at most `step_km`
-/// apart. Stretches out at sea are dropped: there the traced line is noise
-/// around the great circle the router draws anyway.
-pub fn coastal_runs(classifier: &LandClassifier, lanes: &[Lane], step_km: f64) -> Vec<Vec<[f64; 2]>> {
+/// Lanes sailed at least this often are kept out at sea too, as `offshore`
+/// stretches that pull gently (`graph_builder::OFFSHORE_LANE_COST`). Fainter
+/// ones are noise around the great circle the router draws anyway. Without
+/// them a crossing the fleet sails costs more than the coastal lanes around
+/// it, and the coast wins.
+pub const OFFSHORE_LANE_PASSAGES: u32 = 10;
+
+/// The stretches of `lanes` the graph carries, densified to points at most
+/// `step_km` apart, each keeping its lane's passages: near land always, and
+/// out at sea, marked `offshore`, for lanes sailed `OFFSHORE_LANE_PASSAGES`
+/// times or more. A lane that runs from the coast out to sea is split where it
+/// leaves, the two stretches sharing that point.
+pub fn coastal_runs(classifier: &LandClassifier, lanes: &[Lane], step_km: f64) -> Vec<Lane> {
     let mut near = NearLand::new(classifier);
     let mut out = Vec::new();
     for lane in lanes {
+        let keep_far = lane.passages >= OFFSHORE_LANE_PASSAGES;
         let mut run: Vec<[f64; 2]> = Vec::new();
-        for (i, w) in lane.windows(2).enumerate() {
+        let mut run_far = false;
+        let mut push = |run: Vec<[f64; 2]>, offshore: bool| {
+            if run.len() >= 2 {
+                out.push(Lane { points: run, passages: lane.passages, offshore });
+            }
+        };
+        for (i, w) in lane.points.windows(2).enumerate() {
             let km = crate::router::haversine_km(w[0][0], w[0][1], w[1][0], w[1][1]);
             let steps = ((km / step_km).ceil() as usize).max(1);
             for k in usize::from(i > 0)..=steps {
                 let t = k as f64 / steps as f64;
                 let p = [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t];
-                if near.near(p) {
-                    run.push(p);
-                } else if !run.is_empty() {
-                    out.push(std::mem::take(&mut run));
+                let far = !near.near(p);
+                if far && !keep_far {
+                    push(std::mem::take(&mut run), run_far);
+                    continue;
                 }
+                if far != run_far && !run.is_empty() {
+                    let last = run[run.len() - 1];
+                    push(std::mem::replace(&mut run, vec![last]), run_far);
+                }
+                run_far = far;
+                run.push(p);
             }
         }
-        if run.len() >= 2 {
-            out.push(run);
-        }
+        push(run, run_far);
     }
-    out.retain(|r| r.len() >= 2);
     out
 }

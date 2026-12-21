@@ -17,6 +17,7 @@ mod radix_heap;
 mod leg_cache;
 mod node_index;
 mod coast;
+mod traffic;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -99,7 +100,7 @@ fn run_build_detail(args: &[String]) {
     let lanes = lanes::load(&format!("{}/{}", data_dir, lanes::LANES_FILE), graph_builder::LANE_MIN_PASSAGES)
         .expect("AIS lanes");
     println!("{} AIS lanes get {}km of full detail each side", lanes.len(), lane_km);
-    lines.extend(lanes.into_iter().map(|l| (l, lane_km)));
+    lines.extend(lanes.into_iter().map(|l| (l.points, lane_km)));
 
     let t0 = Instant::now();
     let out = format!("{}/{}", data_dir, land::DETAIL_FILE);
@@ -366,7 +367,13 @@ async fn run_generate(args: &[String]) {
     let lanes_path = format!("{}/{}", data_dir, lanes::LANES_FILE);
     let lanes = lanes::load(&lanes_path, graph_builder::LANE_MIN_PASSAGES).expect("Failed to load AIS lanes");
     println!("  {} AIS lanes from {}", lanes.len(), lanes_path);
-    let graph_output = graph_builder::build_graph(&leaves, &classifier, &ports, &lanes);
+    let traffic_path = format!("{}/{}", data_dir, traffic::TRAFFIC_FILE);
+    let traffic = traffic::Traffic::load(&traffic_path).expect("Failed to load AIS traffic");
+    match &traffic {
+        Some(t) => println!("  {} AIS traffic cells from {}", t.len(), traffic_path),
+        None => println!("  No AIS traffic grid at {}: edges keep their length", traffic_path),
+    }
+    let graph_output = graph_builder::build_graph(&leaves, &classifier, &ports, &lanes, traffic.as_ref());
 
     // Save
     println!("\nStep 5: Saving graph...");

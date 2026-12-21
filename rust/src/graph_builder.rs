@@ -178,10 +178,38 @@ fn inject_corridor_chains(
     (nodes_added, edges_added)
 }
 
-/// Depth a lane node carries in place of a cell's quadtree depth. An edge
-/// between two lane nodes is the only one with a depth ratio of 0, which is
-/// how the router knows to charge it `router::LANE_COST`.
+/// Depth a lane node carried in place of a cell's quadtree depth in graphs
+/// built before lanes had a cost each. Lane nodes now carry `-lane_cost(..)`:
+/// any depth at or below zero marks a lane node, and an edge between two
+/// lane nodes costs the dearer of their two costs (`graph::Graph`).
 pub const LANE_DEPTH: f64 = 0.0;
+
+/// Whether a node depth marks a lane node.
+pub fn is_lane_depth(depth: f64) -> bool {
+    depth <= LANE_DEPTH
+}
+
+/// What a km along an offshore lane stretch costs at most: out at sea a lane
+/// is one line through traffic that fans out for kilometres, so it nudges a
+/// crossing onto the fleet's track without capturing routes bound elsewhere
+/// (a New Orleans to Cozumel route must not ride the Tampa lane in from 120 km).
+pub const OFFSHORE_LANE_COST: f64 = 0.8;
+
+/// Passages at or above which a lane pulls hardest: the traffic separation
+/// schemes and harbour approaches nearly every cruise ship in the area takes.
+const BUSY_LANE_PASSAGES: f64 = 150.0;
+
+/// What a km along a lane costs, against 1 for open water: `router::LANE_COST`
+/// for a lane sailed `LANE_MIN_PASSAGES` times, falling on a log scale to
+/// `router::BUSY_LANE_COST` at `BUSY_LANE_PASSAGES`. A faint lane is one
+/// ship's habit and pulls little; a busy one is where the fleet sails.
+pub fn lane_cost(passages: u32) -> f64 {
+    let lo = (LANE_MIN_PASSAGES as f64).ln();
+    let hi = BUSY_LANE_PASSAGES.ln();
+    let t = (((passages.max(1) as f64).ln() - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let (faint, busy) = (crate::router::LANE_COST as f64, crate::router::BUSY_LANE_COST as f64);
+    faint + (busy - faint) * t
+}
 /// Lanes fewer ship-days sailed are left out.
 pub const LANE_MIN_PASSAGES: u32 = 10;
 /// How far apart lane nodes are.
@@ -225,9 +253,9 @@ fn near_lane(tree: &RTree<LanePt>, p: [f64; 2]) -> bool {
 }
 
 /// Make cell edges that run along a lane cheaper. Returns how many changed.
-fn discount_lane_edges(nodes: &[GNode], raw_edges: &mut [(u32, u32, f64)], runs: &[Vec<[f64; 2]>]) -> usize {
+fn discount_lane_edges(nodes: &[GNode], raw_edges: &mut [(u32, u32, f64)], runs: &[crate::lanes::Lane]) -> usize {
     use rayon::prelude::*;
-    let pts: Vec<LanePt> = runs.iter().flatten().map(|&p| LanePt { id: 0, p }).collect();
+    let pts: Vec<LanePt> = runs.iter().flat_map(|r| r.points.iter()).map(|&p| LanePt { id: 0, p }).collect();
     if pts.is_empty() {
         return 0;
     }
@@ -243,27 +271,46 @@ fn discount_lane_edges(nodes: &[GNode], raw_edges: &mut [(u32, u32, f64)], runs:
     changed
 }
 
-/// Add each coastal lane stretch as a chain of `LANE_DEPTH` nodes, linked to
-/// the cells around it and to the lanes it meets. A link of the chain that crosses land is left out, so the lane only
+/// Make each cell edge cheaper by the AIS traffic along it
+/// (`traffic::Traffic::edge_factor`). Returns how many changed.
+fn price_by_traffic(nodes: &[GNode], raw_edges: &mut [(u32, u32, f64)], traffic: &crate::traffic::Traffic) -> usize {
+    use rayon::prelude::*;
+    raw_edges
+        .par_iter_mut()
+        .map(|e| {
+            let (a, b) = (&nodes[e.0 as usize], &nodes[e.1 as usize]);
+            let f = traffic.edge_factor([a.lon, a.lat], [b.lon, b.lat]);
+            e.2 *= f;
+            usize::from(f < 1.0)
+        })
+        .sum()
+}
+
+/// Add each coastal lane stretch as a chain of lane nodes (depth
+/// `-lane_cost(passages)`), linked to the cells around it and to the lanes it meets. A link of the chain that crosses land is left out, so the lane only
 /// carries the route where its line is water. Returns the nodes and edges added.
 fn inject_lane_chains(
     classifier: &LandClassifier,
-    runs: &[Vec<[f64; 2]>],
+    lanes: &[crate::lanes::Lane],
     flat_nodes: &mut Vec<f64>,
     flat_edges: &mut Vec<f64>,
     clear_neighbours: impl Fn([f64; 2], f64, usize) -> Vec<(u32, [f64; 2])> + Sync,
 ) -> (usize, usize) {
+    let runs: Vec<&Vec<[f64; 2]>> = lanes.iter().map(|l| &l.points).collect();
     use rayon::prelude::*;
     let first = flat_nodes.len() / 3;
     let mut ids: Vec<Vec<usize>> = Vec::with_capacity(runs.len());
     let mut lane_pts: Vec<LanePt> = Vec::new();
-    for run in runs {
+    for lane in lanes {
+        let run = &lane.points;
+        let cost = lane_cost(lane.passages);
+        let depth = -(if lane.offshore { cost.max(OFFSHORE_LANE_COST) } else { cost });
         let mut chain = Vec::with_capacity(run.len());
         for &p in run {
             let id = flat_nodes.len() / 3;
             flat_nodes.push((p[0] * 100000.0).round() / 100000.0);
             flat_nodes.push((p[1] * 100000.0).round() / 100000.0);
-            flat_nodes.push(LANE_DEPTH);
+            flat_nodes.push(depth);
             lane_pts.push(LanePt { id: id as u32, p });
             chain.push(id);
         }
@@ -286,7 +333,7 @@ fn inject_lane_chains(
 
     let ends: Vec<(usize, [f64; 2], usize)> = ids
         .iter()
-        .zip(runs)
+        .zip(&runs)
         .enumerate()
         .flat_map(|(r, (chain, run))| [(chain[0], run[0], r), (chain[chain.len() - 1], run[run.len() - 1], r)])
         .collect();
@@ -398,6 +445,7 @@ pub fn build_graph(
     classifier: &LandClassifier,
     ports: &[crate::audit::Port],
     lanes: &[crate::lanes::Lane],
+    traffic: Option<&crate::traffic::Traffic>,
 ) -> GraphOutput {
     let t0 = Instant::now();
 
@@ -522,6 +570,11 @@ pub fn build_graph(
     // their only bridges would cross land.
     println!("  Reconnecting isolated components...");
     reconnect_islands(&nodes, &mut raw_edges, classifier);
+
+    if let Some(traffic) = traffic {
+        let priced = price_by_traffic(&nodes, &mut raw_edges, traffic);
+        println!("  AIS traffic: {} cells, {} cell edges priced by the ships along them", traffic.len(), priced);
+    }
 
     let lane_runs = crate::lanes::coastal_runs(classifier, lanes, LANE_STEP_KM);
     let discounted = discount_lane_edges(&nodes, &mut raw_edges, &lane_runs);
@@ -1183,7 +1236,7 @@ mod tests {
             lon: -79.9231,
             days: 1,
         };
-        let out = build_graph(&[], &c, &[gatun], &[]);
+        let out = build_graph(&[], &c, &[gatun], &[], None);
         let port_id = out.node_count as f64 - 1.0;
         let linked: Vec<[f64; 2]> = out.edges.chunks_exact(3)
             .filter(|e| e[0] == port_id)
@@ -1205,7 +1258,7 @@ mod tests {
         let across = [10.01, 9.995];
         let off_the_end = [10.01, 10.02];
         let berth = crate::audit::Port { name: "Pier".into(), country: "XX".into(), lat: 10.0075, lon: 10.01, days: 1 };
-        let out = build_graph(&[cell(across[0], across[1]), cell(off_the_end[0], off_the_end[1])], &c, &[berth], &[]);
+        let out = build_graph(&[cell(across[0], across[1]), cell(off_the_end[0], off_the_end[1])], &c, &[berth], &[], None);
         let port_id = out.node_count as f64 - 1.0;
         let weight_to = |node: [f64; 2]| out.edges.chunks_exact(3)
             .find(|e| e[0] == port_id
@@ -1228,7 +1281,7 @@ mod tests {
         assert!(!c.carved_only(19.95, 20.5), "the river mouth is open water");
         let sea = WaterLeaf { min_lon: 19.8, min_lat: 20.45, max_lon: 19.9, max_lat: 20.55, depth: 10 };
         let head = crate::audit::Port { name: "Head".into(), country: "XX".into(), lat: 20.5, lon: 20.5, days: 1 };
-        let out = build_graph(&[sea], &c, &[head], &[]);
+        let out = build_graph(&[sea], &c, &[head], &[], None);
         let at = |id: f64| [out.nodes[id as usize * 3], out.nodes[id as usize * 3 + 1]];
         let edges: Vec<([f64; 2], [f64; 2])> = out.edges.chunks_exact(3).map(|e| (at(e[0]), at(e[1]))).collect();
         let touches = |p: [f64; 2]| edges.iter().any(|&(a, b)| a == p || b == p);
@@ -1237,6 +1290,18 @@ mod tests {
         assert_eq!(head.len(), 2, "the chain's last node and the port");
         assert!(out.edges.chunks_exact(3).any(|e| e[0] == head[1] && e[1] == head[0]),
             "the port at the river head links to the chain's last node");
+    }
+
+    fn lane(points: Vec<[f64; 2]>, passages: u32) -> crate::lanes::Lane {
+        crate::lanes::Lane { points, passages, offshore: false }
+    }
+
+    #[test]
+    fn busy_lanes_cost_less_than_faint_ones() {
+        assert!((lane_cost(LANE_MIN_PASSAGES) - crate::router::LANE_COST as f64).abs() < 1e-9);
+        assert!((lane_cost(5_000) - crate::router::BUSY_LANE_COST as f64).abs() < 1e-9);
+        let (faint, mid, busy) = (lane_cost(10), lane_cost(40), lane_cost(150));
+        assert!(faint > mid && mid > busy, "{faint} {mid} {busy}");
     }
 
     fn block() -> LandClassifier {
@@ -1248,10 +1313,24 @@ mod tests {
     #[test]
     fn lanes_far_out_at_sea_are_left_to_the_great_circle() {
         let c = block();
-        let runs = crate::lanes::coastal_runs(&c, &[vec![[21.1, 20.5], [21.1, 20.6]], vec![[25.0, 20.5], [25.0, 20.6]]], LANE_STEP_KM);
+        let faint = crate::lanes::OFFSHORE_LANE_PASSAGES - 1;
+        let runs = crate::lanes::coastal_runs(&c, &[lane(vec![[21.1, 20.5], [21.1, 20.6]], faint), lane(vec![[25.0, 20.5], [25.0, 20.6]], faint)], LANE_STEP_KM);
         assert_eq!(runs.len(), 1, "only the lane off the coast is kept");
-        assert_eq!(runs[0][0], [21.1, 20.5]);
-        assert!(runs[0].len() > 10, "densified to a node every km");
+        assert_eq!(runs[0].points[0], [21.1, 20.5]);
+        assert_eq!(runs[0].passages, faint, "a stretch keeps its lane's passages");
+        assert!(!runs[0].offshore);
+        assert!(runs[0].points.len() > 10, "densified to a node every km");
+    }
+
+    #[test]
+    fn a_busy_lane_runs_on_out_to_sea_as_an_offshore_stretch() {
+        let c = block();
+        let busy = crate::lanes::OFFSHORE_LANE_PASSAGES;
+        // From just off the block's east side straight out east, far past the land.
+        let runs = crate::lanes::coastal_runs(&c, &[lane(vec![[21.1, 20.5], [25.0, 20.5]], busy)], LANE_STEP_KM);
+        assert_eq!(runs.len(), 2, "split where it leaves the coast: {:?}", runs.iter().map(|r| r.offshore).collect::<Vec<_>>());
+        assert!(!runs[0].offshore && runs[1].offshore);
+        assert_eq!(runs[0].points.last(), runs[1].points.first(), "the stretches share the point where it leaves");
     }
 
     #[test]
@@ -1260,9 +1339,9 @@ mod tests {
         let along_coast = vec![[20.2, 19.98], [20.8, 19.98]];
         let ashore = vec![[20.5, 19.95], [20.5, 20.05]];
         let sea = WaterLeaf { min_lon: 20.45, min_lat: 19.85, max_lon: 20.55, max_lat: 19.95, depth: 12 };
-        let out = build_graph(&[sea], &c, &[], &[along_coast, ashore]);
+        let out = build_graph(&[sea], &c, &[], &[lane(along_coast, 200), lane(ashore, 10)], None);
         let at = |id: usize| [out.nodes[id * 3], out.nodes[id * 3 + 1]];
-        let lane = |id: usize| out.nodes[id * 3 + 2] == LANE_DEPTH;
+        let lane = |id: usize| is_lane_depth(out.nodes[id * 3 + 2]);
         let along: Vec<(usize, usize, f64)> = out.edges.chunks_exact(3)
             .map(|e| (e[0] as usize, e[1] as usize, e[2]))
             .filter(|&(a, b, _)| lane(a) && lane(b))
@@ -1292,7 +1371,7 @@ mod tests {
         let outside = [10.02, 9.985];
         let port = crate::audit::Port { name: "Basin".into(), country: "XX".into(), lat: 10.02, lon: 10.006, days: 1 };
         assert!(!port_connector_clear(&c, [port.lon, port.lat], outside), "fixture: the mole hides the cell outside the mouth");
-        let out = build_graph(&[cell(far[0], far[1]), cell(outside[0], outside[1])], &c, &[port], &[]);
+        let out = build_graph(&[cell(far[0], far[1]), cell(outside[0], outside[1])], &c, &[port], &[], None);
         let at = |id: f64| [out.nodes[id as usize * 3], out.nodes[id as usize * 3 + 1]];
         let port_id = out.edges.chunks_exact(3)
             .map(|e| e[0])

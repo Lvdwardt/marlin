@@ -1792,11 +1792,15 @@ pub(crate) mod tests {
     use super::*;
     use std::fs;
 
+    /// A file of its own per call: test processes run side by side, and the
+    /// raster cache written next to a shared name raced between them.
     fn temp_file(name: &str, contents: &str) -> String {
-        let mut path = std::env::temp_dir();
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut path = std::env::temp_dir().join(format!("marlin-land-{}-{}", std::process::id(), call));
+        fs::create_dir_all(&path).unwrap();
         path.push(name);
         fs::write(&path, contents).unwrap();
-        let _ = fs::remove_file(format!("{}.raster", path.to_str().unwrap()));
         path.to_str().unwrap().to_string()
     }
 

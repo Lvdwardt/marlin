@@ -113,7 +113,16 @@ impl Graph {
             let depth_to = nodes[to * 3 + 2];
             // Use MAX depth — an edge touching any coastal node gets the full penalty.
             // Average was letting edges from open ocean to coast slip through cheaply.
-            let dr = (depth_from.max(depth_to) / max_depth) as f32;
+            // Between two lane nodes (depth <= 0) the ratio carries the lane's
+            // cost as a negative number instead: the dearer of the two, so a join
+            // between lanes is never cheaper than either. Old graphs mark lane
+            // nodes with depth 0 and get the flat `router::LANE_COST`.
+            let lane_cost = |d: f64| if d < 0.0 { -d } else { crate::router::LANE_COST as f64 };
+            let dr = if crate::graph_builder::is_lane_depth(depth_from) && crate::graph_builder::is_lane_depth(depth_to) {
+                -(lane_cost(depth_from).max(lane_cost(depth_to))) as f32
+            } else {
+                (depth_from.max(depth_to) / max_depth) as f32
+            };
 
             // Forward edge
             let pos = offsets[from] + cursor[from] as usize;
