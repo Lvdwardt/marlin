@@ -19698,7 +19698,8 @@
    "legs": 90,
    "check": {
     "type": "arc",
-    "maxDeviationKm": 60.0
+    "maxDeviationKm": 90.0,
+    "note": "South of Jeju along the AIS traffic band to Shanghai; the penalty 1 line passes north of the island."
    },
    "pairs": [
     {
@@ -20066,7 +20067,8 @@
    "legs": 234,
    "check": {
     "type": "arc",
-    "maxDeviationKm": 60.0
+    "maxDeviationKm": 100.0,
+    "note": "Into Nassau by the Northwest Providence Channel, as ships sail it; the penalty 1 line crosses the Great Bahama Bank, which is 2-5 m deep."
    },
    "pairs": [
     {
@@ -21214,7 +21216,8 @@
    "legs": 53,
    "check": {
     "type": "arc",
-    "maxDeviationKm": 60.0
+    "maxDeviationKm": 100.0,
+    "note": "Out of Nassau by the Northwest Providence Channel, as ships sail it; the penalty 1 line crosses the Great Bahama Bank, which is 2-5 m deep."
    },
    "pairs": [
     {
@@ -23690,7 +23693,8 @@
    "legs": 39,
    "check": {
     "type": "arc",
-    "maxDeviationKm": 60.0
+    "maxDeviationKm": 100.0,
+    "note": "Nassau by the Northwest Providence Channel, as ships sail it; the penalty 1 line crosses the Great Bahama Bank, which is 2-5 m deep."
    },
    "pairs": [
     {
