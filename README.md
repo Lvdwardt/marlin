@@ -84,7 +84,7 @@ Coordinates are `lon,lat`. Open http://localhost:3001/viewer to click routes on 
 - **Land avoidance.** Graph edges, simplification and smoothing are all tested against the land polygons, not only a raster, so a line does not cut across an island or a mole narrower than a raster cell.
 - **Canals.** The Suez and Panama canals are built into the graph as traced waypoints.
 - **Rivers, fjords and harbours.** 92 corridors in [`data/waterways.geojson`](data/waterways.geojson) open water the coastline data closes: the Elbe to Hamburg, the Amazon to Manaus, the Norwegian fjords, Sydney Harbour, the Inside Passage.
-- **AIS lanes.** Where land is close, routes prefer the lanes cruise ships actually sail, built from AIS position reports. Open ocean stays on the shortest path.
+- **AIS lanes and traffic.** Routes prefer the lanes cruise ships actually sail, built from AIS position reports: the busier the lane, the harder it pulls. Every edge is also priced by how many cruise ships crossed its water, so a route keeps to the crossings and offshore tracks the fleet uses instead of hugging the shortest coast. Open ocean nobody sails stays on the shortest path.
 - **Coastal penalty.** A tunable cost for the tightest coastal water keeps routes off the coast in narrow seas without sending them far offshore around every headland.
 - **Port snapping.** Any coordinate snaps to the nearest graph node it can reach over open water, so a port on the wrong side of an island still gets a clean line. The 654 ports in [`rust/tests/fixtures/ports.json`](rust/tests/fixtures/ports.json) are nodes in the graph, so their routes start at the berth.
 - **Smooth output.** Line-of-sight simplification and land-constrained Chaikin smoothing turn the raw grid path into a line that looks sailed.
@@ -116,8 +116,8 @@ Measured on an Apple M4 Pro with the release build and the depth-16 graph, first
 
 1. **Land.** The simplified OSM land polygons are rasterised once into an 18,000 × 9,000 bit grid (about 2.2 km cells) for fast tests. Below that size Marlin tests against the polygon rings themselves, which is what resolves the Bosphorus and the Norwegian fjords.
 2. **Quadtree.** The world is split into cells down to depth 16. Cells that touch land keep splitting; open-ocean cells far from land are merged back into large ones. Every water cell becomes a graph node.
-3. **Graph.** Neighbouring cells are joined by edges that pass the land test. Canal waypoints, river and fjord corridors, AIS lanes and the port fixture are added as chains of nodes. The released graph has 7,980,387 nodes and 20,208,663 edges, stored in CSR form.
-4. **Search.** A* with eight landmarks finds the cheapest path. An edge costs its length, more in the tightest coastal cells (the penalty) and 0.7 of its length on an AIS lane.
+3. **Graph.** Neighbouring cells are joined by edges that pass the land test. Canal waypoints, river and fjord corridors, AIS lanes and the port fixture are added as chains of nodes. The released graph has about 8.0 million nodes and 20.2 million edges, stored in CSR form.
+4. **Search.** A* with eight landmarks finds the cheapest path. An edge costs its length, more in the tightest coastal cells (the penalty), up to a quarter less where many cruise ships sailed, and 0.7 to 0.6 of its length on an AIS lane, by how busy the lane is.
 5. **Drawing.** Douglas-Peucker and line-of-sight passes drop the grid's stair steps where the chord stays in water, and four rounds of Chaikin smoothing round the corners without letting them touch land.
 
 ## API
@@ -330,7 +330,18 @@ its `passages`. `export` also writes only the coastal stretches: geometry
 further than a 0.25° tile from land never reaches the graph, so it is not
 stored. Work files land in `data/.cache/ais`.
 
-The graph builder keeps lanes with at least 10 passages, and only where land lies within about 25 km. Open sea stays on great circles. Lane nodes sit 1 km apart, each segment passes the exact land test, and each node links to clear cells within 2 km. Graph edges within 1 km of a lane cost 0.8 of their length, and lane edges cost 0.7 at query time (`LANE_COST`), so a route follows a lane where one exists. Line-of-sight and Douglas-Peucker may only drop a lane node when the new chord stays within 0.3 km of it. `build-detail` gives every lane 2 km of full-detail land on each side.
+The graph builder keeps lanes with at least 10 passages. Lane nodes sit 1 km apart, each segment passes the exact land test, and each node links to clear cells within 2 km. Graph edges within 1 km of a lane cost 0.8 of their length. A km along a lane costs `LANE_COST` (0.7) for a lane sailed 10 times, falling on a log scale to `BUSY_LANE_COST` (0.6) for one sailed 150 times or more (`graph_builder::lane_cost`): a faint lane is one ship's habit, a busy one is where the fleet goes. A lane node stores its cost as a negative depth, and an edge between two lane nodes pays the dearer of the two; graphs built before this mark lane nodes with depth 0 and pay the flat 0.7. Stretches more than about 25 km from land are kept too but cost at least `OFFSHORE_LANE_COST` (0.8): out at sea a lane is one line through traffic that fans out for kilometres, so it nudges a crossing onto the fleet's track without capturing routes bound elsewhere. Line-of-sight and Douglas-Peucker may only drop a lane node when the new chord stays within 0.3 km of it. `build-detail` gives every lane 2 km of full-detail land on each side.
+
+### AIS traffic
+
+Lanes are thin traced lines with gaps: a crossing the fleet sails every week can have no lane at all. `data/ais-traffic.bin.gz` holds how many distinct cruise ships crossed each 0.025° cell (about 2.6 million cells), cut down from the same 0.004° grid by `scripts/ais_traffic.py`:
+
+```bash
+uv run scripts/ais_lanes.py grid ...      # writes data/.cache/ais/cells.npz
+uv run scripts/ais_traffic.py             # writes data/ais-traffic.bin.gz
+```
+
+The graph builder prices every cell edge by the traffic at its ends and middle (`traffic.rs`): two ships count as none, 40 or more as full, on a log scale, and full traffic takes 25% off the edge's cost. Water the fleet sails is cheaper than water nobody does, so routes keep off a coast ships give a wide berth and take the offshore separation schemes and direct crossings they use. Without the file the graph is built as before.
 
 `scripts/check_ais.py` scores routes against the traffic grid: the share of the line more than 2 km from any cell two hulls used, and the worst deviation. A pair passes at 5 km or less. With `--ais-ref` it also compares the length against a reference router.
 

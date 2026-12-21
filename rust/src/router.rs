@@ -114,7 +114,7 @@ impl Router {
         let mut id = end;
         loop {
             path.push([graph.lon(id), graph.lat(id)]);
-            on_lane.push(graph.depth(id) == crate::graph_builder::LANE_DEPTH);
+            on_lane.push(crate::graph_builder::is_lane_depth(graph.depth(id)));
             let cf = self.entries[id].came_from;
             if cf == u32::MAX { break; }
             id = cf as usize;
@@ -246,16 +246,23 @@ pub const BERTH_KM: f64 = 1.0;
 /// the route leaves the berth the short way to the water.
 pub const QUAY_COST: f64 = 10.0;
 
-/// What a km between two AIS lane nodes costs, against 1 for a km anywhere
-/// else. A lane can pull a route this much longer than the shortest water.
+/// What a km between two nodes of the faintest kept AIS lane costs, against 1
+/// for a km anywhere else. A lane can pull a route this much longer than the
+/// shortest water. Busier lanes cost less, down to `BUSY_LANE_COST`
+/// (`graph_builder::lane_cost`).
 pub const LANE_COST: f32 = 0.7;
 
-/// The cheapest a km of graph edge can cost is along a lane. Scaling the
-/// distance-to-go by it keeps the A* estimate from overshooting, so a lane
-/// that bends away from the target is still found.
-const HEURISTIC_SCALE: f64 = LANE_COST as f64;
+/// What a km along the busiest lanes costs.
+pub const BUSY_LANE_COST: f32 = 0.6;
 
-const CHEAPEST_KM_COST: f64 = 0.57;
+/// The cheapest a km of graph edge can cost is along the busiest lane. Scaling
+/// the distance-to-go by it keeps the A* estimate from overshooting, so a lane
+/// that bends away from the target is still found.
+const HEURISTIC_SCALE: f64 = BUSY_LANE_COST as f64;
+
+/// The cheapest km for the landmark bound's floor, with the same margin under
+/// the busiest lane the flat 0.57 had under 0.7.
+const CHEAPEST_KM_COST: f64 = BUSY_LANE_COST as f64 * 0.57 / 0.7;
 
 const MAX_STEPS: usize = 5_000_000;
 
@@ -379,10 +386,14 @@ pub const COASTAL_THRESHOLD: f32 = 0.9;
 
 /// Quadratic coastal penalty: open water and wide coastal cells cost their
 /// length, the tightest cells near land cost up to `coastal_penalty` times it.
-/// An edge between two lane nodes, depth ratio 0, costs `LANE_COST` times it.
+/// An edge between two lane nodes costs its lane's cost times it: carried as a
+/// negative depth ratio (`graph::Graph`), or 0 in graphs built before lanes
+/// had a cost each, which pays the flat `LANE_COST`.
 #[inline]
 pub fn edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32) -> f32 {
-    if depth_ratio == 0.0 {
+    if depth_ratio < 0.0 {
+        base_weight * -depth_ratio
+    } else if depth_ratio == 0.0 {
         base_weight * LANE_COST
     } else if depth_ratio <= COASTAL_THRESHOLD {
         base_weight
@@ -468,6 +479,7 @@ mod tests {
     #[test]
     fn coastal_penalty_only_applies_to_the_tightest_cells() {
         assert_eq!(edge_weight(10.0, 0.0, 8.0), 10.0 * LANE_COST);
+        assert!((edge_weight(10.0, -0.6, 8.0) - 6.0).abs() < 1e-5, "a lane edge pays its own cost");
         assert_eq!(edge_weight(10.0, 0.01, 8.0), 10.0);
         assert_eq!(edge_weight(10.0, COASTAL_THRESHOLD, 8.0), 10.0);
         assert!((edge_weight(10.0, 1.0, 8.0) - 80.0).abs() < 1e-4);
@@ -475,13 +487,16 @@ mod tests {
         assert!((mid - 27.5).abs() < 1e-4, "quadratic ramp, got {mid}");
     }
 
-    /// Write a file to the temp dir and return its path.
+    /// Write a file of its own to the temp dir and return its path: test
+    /// processes run side by side, and a raster cache written next to a shared
+    /// name raced between them.
     fn temp_file(name: &str, contents: &str) -> String {
-        let mut path = std::env::temp_dir();
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut path = std::env::temp_dir().join(format!("marlin-router-{}-{}", std::process::id(), call));
+        fs::create_dir_all(&path).unwrap();
         path.push(name);
         fs::write(&path, contents).unwrap();
-        // Drop any stale raster cache so LandClassifier rebuilds from contents.
-        let _ = fs::remove_file(format!("{}.raster", path.to_str().unwrap()));
         path.to_str().unwrap().to_string()
     }
 
