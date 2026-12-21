@@ -254,10 +254,15 @@ pub enum Pricing {
 /// How much longer than the plain route the fleet's may be. Measured against
 /// real voyages between 3,775 port pairs: past this the fleet's lanes mostly
 /// belong to ships bound elsewhere (Barcelona to Rome by way of Marseille).
-/// The km floor keeps the short crossings where ships do go round to follow a
-/// separation scheme (Zeebrugge to Rotterdam, 28 km).
+/// The km floor leaves short crossings alone.
 const DETOUR_RATIO: f64 = 1.02;
-const DETOUR_KM: f64 = 30.0;
+const DETOUR_KM: f64 = 15.0;
+
+/// What a km along an offshore lane costs a plain search. Open-water cells
+/// link in eight directions, so a slanted grid path measures up to 8% longer
+/// than it is, while a lane measures true. At cost 1 a lane bound elsewhere
+/// still looked like a shortcut (Madeira to La Palma by way of Tenerife).
+const PLAIN_OFFSHORE_COST: f32 = 1.25;
 
 pub fn is_detour(km: f64, plain_km: f64) -> bool {
     km > plain_km * DETOUR_RATIO && km - plain_km > DETOUR_KM
@@ -271,7 +276,7 @@ fn plain_edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32, k
     let base = base_weight.max(km);
     // A hair under the constant: the graph file rounds it.
     if -depth_ratio >= crate::graph_builder::OFFSHORE_LANE_COST as f32 - 0.005 {
-        base
+        base * PLAIN_OFFSHORE_COST
     } else if depth_ratio < 0.0 {
         base * (-depth_ratio).max(LANE_COST)
     } else {
@@ -535,7 +540,7 @@ mod tests {
     #[test]
     fn a_detour_is_longer_by_share_and_by_km() {
         assert!(is_detour(920.8, 831.9), "Barcelona to Rome round by Marseille");
-        assert!(!is_detour(160.0, 132.0), "a separation scheme on a short crossing");
+        assert!(!is_detour(120.0, 110.0), "10 km on a short crossing");
         assert!(!is_detour(2030.0, 2000.0), "1.5% on an ocean leg");
     }
 
@@ -548,7 +553,7 @@ mod tests {
         }
         assert_eq!(plain_edge_weight(7.5, 0.5, 8.0, 10.0), 10.0);
         assert_eq!(plain_edge_weight(10.0, -0.6, 8.0, 10.0), 10.0 * LANE_COST);
-        assert_eq!(plain_edge_weight(10.0, -0.8, 8.0, 10.0), 10.0);
+        assert_eq!(plain_edge_weight(10.0, -0.8, 8.0, 10.0), 12.5);
     }
 
     #[test]
