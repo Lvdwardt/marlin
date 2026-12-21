@@ -48,8 +48,10 @@ jobs:
               - 'rust/src/detail.rs'
               - 'rust/src/canals.rs'
               - 'rust/src/lanes.rs'
+              - 'rust/src/traffic.rs'
               - 'data/waterways*.geojson'
               - 'data/ais-lanes.geojson.gz'
+              - 'data/ais-traffic.bin.gz'
               - 'rust/tests/fixtures/ports.json'
 
       - name: Decide
