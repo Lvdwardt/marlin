@@ -616,12 +616,53 @@ pub async fn run(state: Arc<AppState>) {
     let addr = format!("0.0.0.0:{}", port);
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     println!("   Viewer: http://localhost:{}/viewer", port);
-    axum::serve(listener, app).await.unwrap();
+    serve_until(listener, app, stop_signal()).await;
+}
+
+/// Serve until `stop` resolves, then take no new connections and finish the
+/// requests in progress. A deploy stops the old copy while the new one already
+/// answers, so a request cut off here would be the only one it loses.
+async fn serve_until(listener: tokio::net::TcpListener, app: Router, stop: impl Future<Output = ()> + Send + 'static) {
+    axum::serve(listener, app).with_graceful_shutdown(stop).await.unwrap();
+}
+
+/// Resolves on SIGTERM (`docker stop`) or Ctrl-C.
+async fn stop_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_request_in_progress_survives_the_stop() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let slow = Router::new().route("/", get(|| async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            "done"
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_until(listener, slow, async { stopped.await.unwrap() }));
+
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        stop.send(()).unwrap();
+
+        let mut reply = String::new();
+        c.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("done"), "{reply}");
+        server.await.unwrap();
+        assert!(tokio::net::TcpStream::connect(addr).await.is_err(), "still listening");
+    }
 
     #[test]
     fn chaikin_does_not_cut_a_corner_across_an_island_the_raster_misses() {
