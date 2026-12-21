@@ -12,7 +12,7 @@ use tower_http::cors::CorsLayer;
 
 use crate::graph::Graph;
 use crate::land::LandClassifier;
-use crate::router::{Router as MarlinRouter, haversine_km};
+use crate::router::{Pricing, Router as MarlinRouter, haversine_km, is_detour};
 use crate::los::{self, can_skip};
 
 /// Coastal penalty used when a request does not set one.
@@ -279,8 +279,21 @@ fn route_pipeline_with(
     to: [f64; 2],
     penalty: f32,
 ) -> Option<RoutedPath> {
-    let route = router.find_route(graph, classifier, from[0], from[1], to[0], to[1], penalty)?;
-    let los = los::simplify(&route.path, &route.on_lane, classifier, 0.5);
+    let mut route = router.find_route(graph, classifier, from[0], from[1], to[0], to[1], penalty)?;
+    let mut los = los::simplify(&route.path, &route.on_lane, classifier, 0.5);
+    // Busy lanes may shape a route, not send it the long way round. Compared
+    // once straightened: a raw path zigzags over open-water cells. The plain
+    // search only runs when the fleet's route could be a detour at all.
+    let fleet_km = line_km(&los);
+    if is_detour(fleet_km, haversine_km(from[0], from[1], to[0], to[1])) {
+        if let Some(plain) = router.find_route_priced(graph, classifier, from, to, penalty, Pricing::Plain) {
+            let plain_los = los::simplify(&plain.path, &plain.on_lane, classifier, 0.5);
+            if is_detour(fleet_km, line_km(&plain_los)) {
+                route = plain;
+                los = plain_los;
+            }
+        }
+    }
     let smoothed = chaikin_smooth_with(&los, 4, classifier, scratch);
     Some(RoutedPath {
         raw: route.path,

@@ -80,6 +80,18 @@ impl Router {
         to_lon: f64, to_lat: f64,
         coastal_penalty: f32,
     ) -> Option<RouteResult> {
+        self.find_route_priced(graph, classifier, [from_lon, from_lat], [to_lon, to_lat], coastal_penalty, Pricing::Fleet)
+    }
+
+    pub fn find_route_priced(
+        &mut self,
+        graph: &Graph,
+        classifier: &LandClassifier,
+        [from_lon, from_lat]: [f64; 2],
+        [to_lon, to_lat]: [f64; 2],
+        coastal_penalty: f32,
+        pricing: Pricing,
+    ) -> Option<RouteResult> {
         let t0 = Instant::now();
 
         let start = self.snap(graph, classifier, from_lon, from_lat);
@@ -106,7 +118,7 @@ impl Router {
             });
         }
 
-        let nodes_explored = self.search(graph, start, end, coastal_penalty)?;
+        let nodes_explored = self.search(graph, start, end, coastal_penalty, pricing)?;
         let search_ms = t0.elapsed().as_secs_f64() * 1000.0 - snap_ms;
         // Reconstruct path
         let mut path = Vec::new();
@@ -157,7 +169,7 @@ impl Router {
         node
     }
 
-    fn search(&mut self, graph: &Graph, start: usize, end: usize, coastal_penalty: f32) -> Option<usize> {
+    fn search(&mut self, graph: &Graph, start: usize, end: usize, coastal_penalty: f32, pricing: Pricing) -> Option<usize> {
         self.reset();
         let (end_lon, end_lat) = (graph.lon(end), graph.lat(end));
         let alt = graph.landmarks.as_ref().filter(|_| coastal_penalty >= landmarks::PENALTY).map(|l| l.target(end));
@@ -201,7 +213,14 @@ impl Router {
             }
             let mut cur_order = None;
             for (neighbor, base_w, dr) in graph.edges(cur) {
-                let tentative_g = cur_g + edge_weight(base_w, dr, coastal_penalty) as f64;
+                let weight = match pricing {
+                    Pricing::Fleet => edge_weight(base_w, dr, coastal_penalty),
+                    Pricing::Plain => {
+                        let km = haversine_km(graph.lon(cur), graph.lat(cur), graph.lon(neighbor), graph.lat(neighbor));
+                        plain_edge_weight(base_w, dr, coastal_penalty, km as f32)
+                    }
+                };
+                let tentative_g = cur_g + weight as f64;
                 let nb = self.get(neighbor);
                 if tentative_g < nb.g_score {
                     nb.g_score = tentative_g;
@@ -220,6 +239,43 @@ impl Router {
         }
         self.open = open;
         found
+    }
+}
+
+/// How a search prices the graph's edges.
+#[derive(Clone, Copy)]
+pub enum Pricing {
+    /// As built: busier lanes and busier water are cheaper.
+    Fleet,
+    /// Coastal lanes pull alike; offshore lanes and traffic count for nothing.
+    Plain,
+}
+
+/// How much longer than the plain route the fleet's may be. Measured against
+/// real voyages between 3,775 port pairs: past this the fleet's lanes mostly
+/// belong to ships bound elsewhere (Barcelona to Rome by way of Marseille).
+/// The km floor keeps the short crossings where ships do go round to follow a
+/// separation scheme (Zeebrugge to Rotterdam, 28 km).
+const DETOUR_RATIO: f64 = 1.02;
+const DETOUR_KM: f64 = 30.0;
+
+pub fn is_detour(km: f64, plain_km: f64) -> bool {
+    km > plain_km * DETOUR_RATIO && km - plain_km > DETOUR_KM
+}
+
+/// `edge_weight` without the traffic, busy-lane and offshore-lane discounts:
+/// a coastal lane still guides the route, a lane out at sea does not. Never
+/// below `edge_weight`, so the landmark bounds hold for a plain search too.
+#[inline]
+fn plain_edge_weight(base_weight: f32, depth_ratio: f32, coastal_penalty: f32, km: f32) -> f32 {
+    let base = base_weight.max(km);
+    // A hair under the constant: the graph file rounds it.
+    if -depth_ratio >= crate::graph_builder::OFFSHORE_LANE_COST as f32 - 0.005 {
+        base
+    } else if depth_ratio < 0.0 {
+        base * (-depth_ratio).max(LANE_COST)
+    } else {
+        edge_weight(base, depth_ratio, coastal_penalty)
     }
 }
 
@@ -475,6 +531,25 @@ fn perp_dist(pt: &[f64; 2], s: &[f64; 2], e: &[f64; 2]) -> f64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_detour_is_longer_by_share_and_by_km() {
+        assert!(is_detour(920.8, 831.9), "Barcelona to Rome round by Marseille");
+        assert!(!is_detour(160.0, 132.0), "a separation scheme on a short crossing");
+        assert!(!is_detour(2030.0, 2000.0), "1.5% on an ocean leg");
+    }
+
+    #[test]
+    fn plain_pricing_never_undercuts_the_fleet() {
+        for dr in [-0.8, -0.7, -0.6, 0.0, 0.5, 0.95, 1.0] {
+            for base in [7.5, 10.0, 100.0] {
+                assert!(plain_edge_weight(base, dr, 8.0, 10.0) >= edge_weight(base, dr, 8.0));
+            }
+        }
+        assert_eq!(plain_edge_weight(7.5, 0.5, 8.0, 10.0), 10.0);
+        assert_eq!(plain_edge_weight(10.0, -0.6, 8.0, 10.0), 10.0 * LANE_COST);
+        assert_eq!(plain_edge_weight(10.0, -0.8, 8.0, 10.0), 10.0);
+    }
 
     #[test]
     fn coastal_penalty_only_applies_to_the_tightest_cells() {
