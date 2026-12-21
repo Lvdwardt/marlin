@@ -63,12 +63,17 @@ pub fn load(path: &str, min_passages: u32) -> Result<Vec<Lane>, Box<dyn std::err
 /// Side of the tiles `near_land` looks at, in degrees.
 const TILE_DEG: f64 = 0.25;
 const RASTER_STEP_DEG: f64 = 0.02;
+/// Land cells (about 2 km across) within a tile's reach that make a coast.
+/// Fewer is a lone rock in open sea: the lane past the Savage Islands is an
+/// ocean lane, and priced as a coastal one it bent every route from Madeira to
+/// Lanzarote and Fuerteventura 30 km out of its way.
+const COAST_CELLS: u32 = 5;
 
-/// Remembers which `TILE_DEG` tiles hold any land, so a lane point can ask
-/// whether land is within about one tile (25–55 km).
+/// Remembers how much land each `TILE_DEG` tile holds, so a lane point can ask
+/// whether a coast is within about one tile (25–55 km).
 pub struct NearLand<'a> {
     classifier: &'a LandClassifier,
-    tiles: HashMap<(i32, i32), bool>,
+    tiles: HashMap<(i32, i32), u32>,
 }
 
 impl<'a> NearLand<'a> {
@@ -76,28 +81,38 @@ impl<'a> NearLand<'a> {
         Self { classifier, tiles: HashMap::new() }
     }
 
-    fn tile_has_land(&mut self, key: (i32, i32)) -> bool {
+    fn tile_land(&mut self, key: (i32, i32)) -> u32 {
         let classifier = self.classifier;
         *self.tiles.entry(key).or_insert_with(|| {
             let steps = (TILE_DEG / RASTER_STEP_DEG).round() as i32;
             let (lon0, lat0) = (key.0 as f64 * TILE_DEG - 180.0, key.1 as f64 * TILE_DEG - 90.0);
-            (0..steps).any(|i| {
-                (0..steps).any(|j| {
+            (0..steps)
+                .flat_map(|i| (0..steps).map(move |j| (i, j)))
+                .filter(|&(i, j)| {
                     classifier.is_land(
                         lon0 + (i as f64 + 0.5) * RASTER_STEP_DEG,
                         lat0 + (j as f64 + 0.5) * RASTER_STEP_DEG,
                     )
                 })
-            })
+                .count() as u32
         })
     }
 
-    /// True when land lies in the tile holding `p` or one of its eight neighbours.
+    /// True when the tile holding `p` and its eight neighbours hold a coast.
     pub fn near(&mut self, p: [f64; 2]) -> bool {
         let col = ((p[0] + 180.0) / TILE_DEG).floor() as i32;
         let row = ((p[1] + 90.0) / TILE_DEG).floor() as i32;
         let cols = (360.0 / TILE_DEG) as i32;
-        (-1..=1).any(|dc| (-1..=1).any(|dr| self.tile_has_land(((col + dc).rem_euclid(cols), row + dr))))
+        let mut land = 0;
+        for dc in -1..=1 {
+            for dr in -1..=1 {
+                land += self.tile_land(((col + dc).rem_euclid(cols), row + dr));
+                if land >= COAST_CELLS {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -147,4 +162,29 @@ pub fn coastal_runs(classifier: &LandClassifier, lanes: &[Lane], step_km: f64) -
         push(run, run_far);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs the land data"]
+    fn a_lone_rock_is_not_a_coast() {
+        let dir = std::env::var("SEA_ROUTER_DATA").unwrap_or_else(|_| "../data".into());
+        let c = LandClassifier::load(&format!("{dir}/osm_land_simplified.geojson.json")).expect("land data not found");
+        let mut near = NearLand::new(&c);
+        assert!(!near.near([-15.92, 30.0]), "Savage Islands");
+        for (p, name) in [
+            ([-13.42, 29.0], "Lanzarote"),
+            ([-64.7, 32.4], "Bermuda"),
+            ([-6.4, 49.85], "Isles of Scilly"),
+            ([-32.4, -3.85], "Fernando de Noronha"),
+            ([-79.3, 25.75], "Bimini"),
+            ([25.35, 36.4], "Santorini"),
+            ([-134.4, 58.2], "Juneau"),
+        ] {
+            assert!(near.near(p), "{name}");
+        }
+    }
 }
