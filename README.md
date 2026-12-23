@@ -1,4 +1,9 @@
-# Marlin
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo/header-dark.svg">
+    <img alt="Marlin" src="docs/images/logo/header-light.svg" width="420">
+  </picture>
+</h1>
 
 Realistic sea routes between any two points on Earth, as GeoJSON you can draw on a map.
 
