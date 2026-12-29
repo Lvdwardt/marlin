@@ -34,8 +34,11 @@ const CLEARANCE_STEP_KM: f64 = 0.5;
 /// Cruise ships that must have crossed every cell under the straight line.
 const MIN_SHIPS: u8 = 3;
 /// How much busier than the stretch it replaces the straight line's water has
-/// to be, on the 0 to 1 scale of `Traffic::strength`.
-const MIN_TRAFFIC_GAIN: f64 = 0.003;
+/// to be, on the 0 to 1 scale of `Traffic::strength`. No ship sails a kink of
+/// `BIG_KINK_DEG`, so there a straight line needs less proof.
+const MIN_TRAFFIC_GAIN: f64 = 0.03;
+const MIN_TRAFFIC_GAIN_BIG_KINK: f64 = 0.003;
+const BIG_KINK_DEG: f64 = 150.0;
 /// The berth and the harbour mouth are left as they are.
 const PORT_KM: f64 = 3.0;
 /// How far apart the points are where a straight line may start or end.
@@ -73,6 +76,8 @@ struct Stop {
 struct Cut {
     from: usize,
     to: usize,
+    /// Degrees of turning it saves.
+    saved: f64,
     score: f64,
 }
 
@@ -96,7 +101,8 @@ pub fn straighten(path: Vec<[f64; 2]>, classifier: &LandClassifier, traffic: &Tr
         }
         *tried += 1;
         let stretch = &stops[cut.from..=cut.to];
-        if swings_both_ways(stretch) && sailed_more(stretch, traffic) && clear_water(a, b, classifier) {
+        let gain = if cut.saved >= BIG_KINK_DEG { MIN_TRAFFIC_GAIN_BIG_KINK } else { MIN_TRAFFIC_GAIN };
+        if swings_both_ways(stretch) && sailed_more(stretch, gain, traffic) && clear_water(a, b, classifier) {
             taken.push((cut.from, cut.to));
         }
     }
@@ -157,7 +163,8 @@ fn candidate_cuts(stops: &[Stop], traffic: &Traffic) -> Vec<Cut> {
             if saved >= MIN_SAVED_DEG {
                 let old = (sailed[j] - sailed[i]) / (stops[j].along - stops[i].along);
                 let new = mean_strength(&split(stops[i].p, stops[j].p, SCORE_SAMPLES), traffic);
-                cuts.push(Cut { from: i, to: j, score: saved - DEG_PER_KM * km + DEG_PER_TRAFFIC * (new - old) });
+                let score = saved - DEG_PER_KM * km + DEG_PER_TRAFFIC * (new - old);
+                cuts.push(Cut { from: i, to: j, saved, score });
             }
         }
     }
@@ -205,15 +212,15 @@ fn swings_both_ways(stretch: &[Stop]) -> bool {
     left.min(right) >= MIN_SWING_KM && left.max(right) <= MAX_OFFSET_KM
 }
 
-/// True when cruise ships sail all along the straight line, and more of them
-/// than on the stretch it replaces.
-fn sailed_more(stretch: &[Stop], traffic: &Traffic) -> bool {
+/// True when cruise ships sail all along the straight line, and its traffic is
+/// at least `gain` stronger than on the stretch it replaces.
+fn sailed_more(stretch: &[Stop], gain: f64, traffic: &Traffic) -> bool {
     let line = samples(stretch[0].p, stretch[stretch.len() - 1].p);
     if line.iter().any(|&p| traffic.ships(p) < MIN_SHIPS) {
         return false;
     }
     let old: Vec<[f64; 2]> = stretch.windows(2).flat_map(|w| samples(w[0].p, w[1].p)).collect();
-    mean_strength(&line, traffic) >= mean_strength(&old, traffic) + MIN_TRAFFIC_GAIN
+    mean_strength(&line, traffic) >= mean_strength(&old, traffic) + gain
 }
 
 fn mean_strength(points: &[[f64; 2]], traffic: &Traffic) -> f64 {
@@ -387,6 +394,15 @@ mod tests {
     fn a_zigzag_the_fleet_sails_stays() {
         let fairway = sailed(&[(-0.1, 1.5, -8, 8, 40), (0.5, 0.7, 0, 0, 10)]);
         assert_eq!(straighten(zigzag(), &open_sea("fairway"), &fairway), zigzag());
+    }
+
+    #[test]
+    fn a_small_zigzag_needs_clearly_busier_water() {
+        let small = vec![[0.0, Y], [0.5, Y], [0.56, Y + 0.02], [0.64, Y - 0.02], [0.7, Y], [1.2, Y]];
+        let beside = |ships: u8| sailed(&[(-0.1, 1.5, -8, 8, ships), (-0.1, 1.5, 0, 0, 40)]);
+        let sea = open_sea("small");
+        assert_eq!(straighten(small.clone(), &sea, &beside(38)), small);
+        assert!(total_turn(&straighten(small, &sea, &beside(10))) < 40.0);
     }
 
     #[test]
