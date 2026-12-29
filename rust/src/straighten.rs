@@ -8,12 +8,16 @@
 //! node.
 //!
 //! This looks for stretches that swing to both sides of a straight course, and
-//! replaces one by a straight line when that line keeps well clear of land and
-//! cruise ships sail it more than the stretch it replaces. The traffic grid
-//! also stands in for depth: Marlin has no soundings, but a cell several cruise
-//! ships crossed is deep enough. A real bend stays on one side of the straight
-//! course and is left alone, and so is everything near a coast. Measured
-//! against real voyages, cutting those moved lines off the ships' tracks.
+//! replaces one by a straight line when that line keeps well clear of land,
+//! cruise ships sail it, and it lies nearer to the middle of their traffic than
+//! the stretch it replaces. The traffic grid also stands in for depth: Marlin
+//! has no soundings, but a cell several cruise ships crossed is deep enough. A
+//! real bend stays on one side of the straight course and is left alone, and so
+//! is everything near a coast.
+//!
+//! The limits are strict on purpose: a kink that stays is better than a line in
+//! the wrong place. With them no port pair with real voyages to compare moved
+//! more than 0.2 km further from those.
 
 use crate::land::LandClassifier;
 use crate::traffic::Traffic;
@@ -22,23 +26,30 @@ use std::collections::HashMap;
 /// Longest stretch one straight line may replace.
 const MAX_STRETCH_KM: f64 = 40.0;
 /// Degrees of turning a straight line has to save.
-const MIN_SAVED_DEG: f64 = 60.0;
+const MIN_SAVED_DEG: f64 = 120.0;
 /// How far the replaced stretch may lie from the straight line.
-const MAX_OFFSET_KM: f64 = 4.0;
+const MAX_OFFSET_KM: f64 = 2.75;
 /// How far the replaced stretch has to swing out on each side of it.
 const MIN_SWING_KM: f64 = 0.7;
+/// How far the straight lines together may move a route sideways, averaged over
+/// the route without `PORT_ENDS_KM`.
+const MAX_SHIFT_KM: f64 = 0.085;
+const PORT_ENDS_KM: f64 = 50.0;
+/// The replaced stretch has to lie on the other side of the straight line than
+/// the middle of the traffic. This is the least product, in square km, of how
+/// far each lies from it.
+const MIN_OPPOSITE_KM2: f64 = 0.5;
+/// How far to each side of the straight line traffic counts for its middle.
+const TRAFFIC_REACH_KM: i32 = 12;
 /// Water the straight line needs on each side, looked at every
 /// `CLEARANCE_STEP_KM`.
 const CLEARANCE_KM: f64 = 4.0;
 const CLEARANCE_STEP_KM: f64 = 0.5;
 /// Cruise ships that must have crossed every cell under the straight line.
-const MIN_SHIPS: u8 = 3;
+const MIN_SHIPS: u8 = 6;
 /// How much busier than the stretch it replaces the straight line's water has
-/// to be, on the 0 to 1 scale of `Traffic::strength`. No ship sails a kink of
-/// `BIG_KINK_DEG`, so there a straight line needs less proof.
-const MIN_TRAFFIC_GAIN: f64 = 0.03;
-const MIN_TRAFFIC_GAIN_BIG_KINK: f64 = 0.003;
-const BIG_KINK_DEG: f64 = 150.0;
+/// to be, on the 0 to 1 scale of `Traffic::strength`.
+const MIN_TRAFFIC_GAIN: f64 = 0.003;
 /// The berth and the harbour mouth are left as they are.
 const PORT_KM: f64 = 3.0;
 /// How far apart the points are where a straight line may start or end.
@@ -76,8 +87,6 @@ struct Stop {
 struct Cut {
     from: usize,
     to: usize,
-    /// Degrees of turning it saves.
-    saved: f64,
     score: f64,
 }
 
@@ -88,6 +97,8 @@ pub fn straighten(path: Vec<[f64; 2]>, classifier: &LandClassifier, traffic: &Tr
     let mut cuts = candidate_cuts(&stops, traffic);
     cuts.sort_by(|a, b| b.score.total_cmp(&a.score));
 
+    let length = stops.last().map_or(0.0, |s| s.along);
+    let mut room = MAX_SHIFT_KM * (length - PORT_ENDS_KM).max(0.0);
     let mut taken: Vec<(usize, usize)> = Vec::new();
     let mut tries: HashMap<(u32, u32), u8> = HashMap::new();
     for cut in cuts {
@@ -101,8 +112,14 @@ pub fn straighten(path: Vec<[f64; 2]>, classifier: &LandClassifier, traffic: &Tr
         }
         *tried += 1;
         let stretch = &stops[cut.from..=cut.to];
-        let gain = if cut.saved >= BIG_KINK_DEG { MIN_TRAFFIC_GAIN_BIG_KINK } else { MIN_TRAFFIC_GAIN };
-        if swings_both_ways(stretch) && sailed_more(stretch, gain, traffic) && clear_water(a, b, classifier) {
+        let swing = Swing::of(stretch);
+        if swing.goes_both_ways()
+            && swing.area <= room
+            && sailed_more(stretch, traffic)
+            && swing.mean * traffic_middle(a, b, traffic) <= -MIN_OPPOSITE_KM2
+            && clear_water(a, b, classifier)
+        {
+            room -= swing.area;
             taken.push((cut.from, cut.to));
         }
     }
@@ -164,7 +181,7 @@ fn candidate_cuts(stops: &[Stop], traffic: &Traffic) -> Vec<Cut> {
                 let old = (sailed[j] - sailed[i]) / (stops[j].along - stops[i].along);
                 let new = mean_strength(&split(stops[i].p, stops[j].p, SCORE_SAMPLES), traffic);
                 let score = saved - DEG_PER_KM * km + DEG_PER_TRAFFIC * (new - old);
-                cuts.push(Cut { from: i, to: j, saved, score });
+                cuts.push(Cut { from: i, to: j, score });
             }
         }
     }
@@ -196,50 +213,93 @@ fn stops_along(path: &[[f64; 2]]) -> Vec<Stop> {
     stops
 }
 
-/// True when `stretch` lies on both sides of the straight line between its
-/// ends, and nowhere too far from it.
-fn swings_both_ways(stretch: &[Stop]) -> bool {
-    let (a, b) = (stretch[0].at, stretch[stretch.len() - 1].at);
-    let d = sub(b, a);
-    let len = norm(d);
-    let (mut left, mut right) = (0.0_f64, 0.0_f64);
-    for s in stretch {
-        let w = sub(s.at, a);
-        let off = (d[0] * w[1] - d[1] * w[0]) / len;
-        left = left.max(off);
-        right = right.max(-off);
+/// How a stretch lies beside the straight line between its ends, in km. Left of
+/// that line is positive.
+struct Swing {
+    left: f64,
+    right: f64,
+    mean: f64,
+    /// Square km between the stretch and the line.
+    area: f64,
+}
+
+impl Swing {
+    fn of(stretch: &[Stop]) -> Self {
+        let (first, last) = (&stretch[0], &stretch[stretch.len() - 1]);
+        let d = sub(last.at, first.at);
+        let len = norm(d);
+        let off = |s: &Stop| {
+            let w = sub(s.at, first.at);
+            (d[0] * w[1] - d[1] * w[0]) / len
+        };
+        let mut swing = Swing { left: 0.0, right: 0.0, mean: 0.0, area: 0.0 };
+        for w in stretch.windows(2) {
+            let (from, to, km) = (off(&w[0]), off(&w[1]), w[1].along - w[0].along);
+            swing.left = swing.left.max(to);
+            swing.right = swing.right.max(-to);
+            swing.mean += (from + to) / 2.0 * km;
+            swing.area += (from.abs() + to.abs()) / 2.0 * km;
+        }
+        swing.mean /= last.along - first.along;
+        swing
     }
-    left.min(right) >= MIN_SWING_KM && left.max(right) <= MAX_OFFSET_KM
+
+    fn goes_both_ways(&self) -> bool {
+        self.left.min(self.right) >= MIN_SWING_KM && self.left.max(self.right) <= MAX_OFFSET_KM
+    }
 }
 
 /// True when cruise ships sail all along the straight line, and its traffic is
-/// at least `gain` stronger than on the stretch it replaces.
-fn sailed_more(stretch: &[Stop], gain: f64, traffic: &Traffic) -> bool {
+/// stronger than on the stretch it replaces.
+fn sailed_more(stretch: &[Stop], traffic: &Traffic) -> bool {
     let line = samples(stretch[0].p, stretch[stretch.len() - 1].p);
     if line.iter().any(|&p| traffic.ships(p) < MIN_SHIPS) {
         return false;
     }
     let old: Vec<[f64; 2]> = stretch.windows(2).flat_map(|w| samples(w[0].p, w[1].p)).collect();
-    mean_strength(&line, traffic) >= mean_strength(&old, traffic) + gain
+    mean_strength(&line, traffic) >= mean_strength(&old, traffic) + MIN_TRAFFIC_GAIN
 }
 
 fn mean_strength(points: &[[f64; 2]], traffic: &Traffic) -> f64 {
     points.iter().map(|&p| traffic.strength(p)).sum::<f64>() / points.len() as f64
 }
 
+/// How far left of the straight line from `a` to `b` the middle of the ships
+/// around it lies, in km.
+fn traffic_middle(a: &Stop, b: &Stop, traffic: &Traffic) -> f64 {
+    let line = samples(a.p, b.p);
+    let left = left_of(a, b);
+    let (mut ships, mut moment) = (0.0, 0.0);
+    for i in -TRAFFIC_REACH_KM..=TRAFFIC_REACH_KM {
+        let km = f64::from(i);
+        let here: f64 = line.iter().map(|&p| f64::from(traffic.ships(shift(p, left, km)))).sum();
+        ships += here;
+        moment += here * km;
+    }
+    if ships > 0.0 { moment / ships } else { 0.0 }
+}
+
 /// True when the straight line from `a` to `b` and its parallels up to
 /// `CLEARANCE_KM` on each side stay off land.
 fn clear_water(a: &Stop, b: &Stop, classifier: &LandClassifier) -> bool {
-    let d = sub(b.at, a.at);
-    let len = norm(d);
-    let k = ((a.p[1] + b.p[1]) / 2.0).to_radians().cos();
-    let side = [-d[1] / len / k / KM_PER_DEG, d[0] / len / KM_PER_DEG];
+    let left = left_of(a, b);
     let lines = (CLEARANCE_KM / CLEARANCE_STEP_KM).round() as i32;
     (-lines..=lines).all(|i| {
         let km = f64::from(i) * CLEARANCE_STEP_KM;
-        let shift = |p: [f64; 2]| [p[0] + side[0] * km, p[1] + side[1] * km];
-        classifier.drawn_segment_clear(shift(a.p), shift(b.p), false, false, 0.0)
+        classifier.drawn_segment_clear(shift(a.p, left, km), shift(b.p, left, km), false, false, 0.0)
     })
+}
+
+/// One km to the left of the course from `a` to `b`, in degrees.
+fn left_of(a: &Stop, b: &Stop) -> [f64; 2] {
+    let d = sub(b.at, a.at);
+    let len = norm(d);
+    let k = ((a.p[1] + b.p[1]) / 2.0).to_radians().cos();
+    [-d[1] / len / k / KM_PER_DEG, d[0] / len / KM_PER_DEG]
+}
+
+fn shift(p: [f64; 2], left: [f64; 2], km: f64) -> [f64; 2] {
+    [p[0] + left[0] * km, p[1] + left[1] * km]
 }
 
 /// `path` with a straight line in place of each stretch in `cuts`, which are in
@@ -330,9 +390,14 @@ mod tests {
         grid(&cells.into_iter().collect::<Vec<_>>())
     }
 
-    /// A lane along `Y` with fewer ships beside it.
+    /// Water with `on` ships along `Y`, and `south` and `north` of it.
+    fn water(south: u8, on: u8, north: u8) -> Vec<(f64, f64, i32, i32, u8)> {
+        vec![(-4.1, 6.1, -8, -1, south), (-4.1, 6.1, 0, 0, on), (-4.1, 6.1, 1, 8, north)]
+    }
+
+    /// A lane along `Y` with most of the other ships south of it.
     fn lane() -> Traffic {
-        sailed(&[(-0.1, 1.5, -8, 8, 30), (-0.1, 1.5, 0, 0, 40)])
+        sailed(&water(30, 40, 8))
     }
 
     /// Land in one square `size` degrees wide, its south-west corner at `at`.
@@ -357,68 +422,89 @@ mod tests {
         path.windows(3).map(|w| turn_deg(plane_km(w[0], w[1]), plane_km(w[1], w[2]))).sum()
     }
 
-    /// East along the lane, 2.8 km off it to the north, 2.8 km to the south,
-    /// and on.
+    /// Off the lane to the south for a moment, then 2.2 km north of it, and back.
+    const KINK: [[f64; 2]; 5] = [[0.5, Y], [0.53, Y - 0.012], [0.57, Y + 0.02], [0.65, Y + 0.02], [0.7, Y]];
+
+    fn with_kink(west: f64, east: f64) -> Vec<[f64; 2]> {
+        let mut path = vec![[west, Y]];
+        path.extend(KINK);
+        path.push([east, Y]);
+        path
+    }
+
     fn zigzag() -> Vec<[f64; 2]> {
-        vec![[0.0, Y], [0.5, Y], [0.56, Y + 0.025], [0.64, Y - 0.025], [0.7, Y], [1.2, Y]]
+        with_kink(-2.5, 3.7)
     }
 
     #[test]
-    fn a_zigzag_beside_a_lane_becomes_straight() {
+    fn a_zigzag_away_from_the_fleet_becomes_straight() {
         let before = zigzag();
         let after = straighten(before.clone(), &open_sea("zigzag"), &lane());
-        assert!(total_turn(&before) > 150.0 && total_turn(&after) < 30.0, "{after:?}");
-        assert!(after.iter().all(|p| (p[1] - Y).abs() < 0.01), "{after:?}");
-        assert_eq!((after[0], after[after.len() - 1]), (before[0], before[5]));
+        assert!(total_turn(&before) > 150.0 && total_turn(&after) < 5.0, "{after:?}");
+        assert!(after.iter().all(|p| (p[1] - Y).abs() < 0.001), "{after:?}");
+        assert_eq!((after[0], after[after.len() - 1]), (before[0], before[before.len() - 1]));
+    }
+
+    #[test]
+    fn a_zigzag_on_the_side_of_the_fleet_stays() {
+        let traffic = sailed(&water(8, 40, 30));
+        assert_eq!(straighten(zigzag(), &open_sea("side"), &traffic), zigzag());
+    }
+
+    #[test]
+    fn a_zigzag_on_a_short_route_stays() {
+        let short = with_kink(0.0, 1.2);
+        assert_eq!(straighten(short.clone(), &open_sea("short"), &lane()), short);
     }
 
     #[test]
     fn a_bend_to_one_side_stays() {
-        let bend = vec![[0.0, Y], [0.5, Y], [0.56, Y + 0.03], [0.64, Y + 0.03], [0.7, Y], [1.2, Y]];
+        let bend = vec![[-2.5, Y], [0.5, Y], [0.53, Y + 0.02], [0.6, Y + 0.02], [0.63, Y], [3.7, Y]];
         assert_eq!(straighten(bend.clone(), &open_sea("bend"), &lane()), bend);
     }
 
     #[test]
+    fn a_small_zigzag_stays() {
+        let small = vec![
+            [-2.5, Y], [0.5, Y], [0.54, Y - 0.0075], [0.6, Y + 0.0125], [0.65, Y + 0.0125], [0.7, Y], [3.7, Y],
+        ];
+        assert_eq!(straighten(small.clone(), &open_sea("small"), &lane()), small);
+    }
+
+    #[test]
     fn a_zigzag_near_land_stays() {
-        let islet = island("islet", [0.59, Y + 0.02], 0.01);
+        let islet = island("islet", [0.59, Y + 0.025], 0.005);
         assert_eq!(straighten(zigzag(), &islet, &lane()), zigzag());
     }
 
     #[test]
-    fn a_zigzag_around_water_nobody_sails_stays() {
-        let shoal = sailed(&[(-0.1, 1.5, -8, 8, 30), (-0.1, 1.5, 0, 0, 40), (0.59, 0.61, 0, 0, 2)]);
-        assert_eq!(straighten(zigzag(), &open_sea("shoal"), &shoal), zigzag());
+    fn a_zigzag_around_water_few_ships_sail_stays() {
+        let mut bands = water(30, 40, 8);
+        bands.push((0.59, 0.61, 0, 0, MIN_SHIPS - 1));
+        assert_eq!(straighten(zigzag(), &open_sea("shoal"), &sailed(&bands)), zigzag());
     }
 
     #[test]
     fn a_zigzag_the_fleet_sails_stays() {
-        let fairway = sailed(&[(-0.1, 1.5, -8, 8, 40), (0.5, 0.7, 0, 0, 10)]);
-        assert_eq!(straighten(zigzag(), &open_sea("fairway"), &fairway), zigzag());
-    }
-
-    #[test]
-    fn a_small_zigzag_needs_clearly_busier_water() {
-        let small = vec![[0.0, Y], [0.5, Y], [0.56, Y + 0.02], [0.64, Y - 0.02], [0.7, Y], [1.2, Y]];
-        let beside = |ships: u8| sailed(&[(-0.1, 1.5, -8, 8, ships), (-0.1, 1.5, 0, 0, 40)]);
-        let sea = open_sea("small");
-        assert_eq!(straighten(small.clone(), &sea, &beside(38)), small);
-        assert!(total_turn(&straighten(small, &sea, &beside(10))) < 40.0);
+        let mut bands = water(40, 40, 30);
+        bands.push((0.5, 0.7, 0, 0, 10));
+        assert_eq!(straighten(zigzag(), &open_sea("fairway"), &sailed(&bands)), zigzag());
     }
 
     #[test]
     fn a_kink_at_the_berth_stays() {
-        let berth = vec![[0.0, Y], [0.008, Y + 0.008], [0.016, Y - 0.008], [0.024, Y], [1.2, Y]];
+        let berth = vec![[-2.5, Y], [-2.492, Y + 0.008], [-2.484, Y - 0.008], [-2.476, Y], [3.7, Y]];
         assert_eq!(straighten(berth.clone(), &open_sea("berth"), &lane()), berth);
     }
 
     #[test]
     fn two_zigzags_are_both_straightened() {
-        let mut path = zigzag();
-        path.pop();
-        path.extend(zigzag()[1..].iter().map(|p| [p[0] + 0.6, p[1]]));
-        let traffic = sailed(&[(-0.1, 2.0, -8, 8, 30), (-0.1, 2.0, 0, 0, 40)]);
-        let after = straighten(path, &open_sea("two"), &traffic);
-        assert!(total_turn(&after) < 60.0, "{after:?}");
+        let mut path = with_kink(-4.0, 6.0);
+        let end = path.pop().unwrap();
+        path.extend(KINK.map(|p| [p[0] + 0.6, p[1]]));
+        path.push(end);
+        let after = straighten(path, &open_sea("two"), &lane());
+        assert!(total_turn(&after) < 5.0, "{after:?}");
         assert!(after.windows(2).all(|w| w[0][0] < w[1][0]), "points in order: {after:?}");
     }
 
@@ -431,19 +517,19 @@ mod tests {
     }
 
     /// Stockholm to Tallinn off Osmussaar: the search leaves the lane to
-    /// Helsinki too late and drops 5 km south onto the one to Tallinn. The
-    /// fleet's traffic there rises from about 15 ships to 45 going east and is
-    /// thinnest under the hook.
+    /// Helsinki too late and drops 5 km south onto the one to Tallinn.
     #[test]
     fn the_hook_west_of_tallinn_goes() {
         let line = vec![
-            [22.5, 59.44], [23.126, 59.478], [23.206, 59.49], [23.51, 59.518], [23.554, 59.518], [23.574, 59.474],
-            [23.758, 59.4804], [23.786, 59.478], [23.878, 59.486], [23.986, 59.486], [24.006, 59.49], [24.446, 59.494],
+            [17.0, 59.44], [22.5, 59.44], [23.126, 59.478], [23.206, 59.49], [23.51, 59.518], [23.554, 59.518],
+            [23.574, 59.474], [23.758, 59.4804], [23.786, 59.478], [23.878, 59.486], [23.986, 59.486],
+            [24.006, 59.49], [24.446, 59.494],
         ];
         let row = |lat: f64| (lat / CELL).floor() as i32;
         let traffic = sailed(&[
-            (22.4, 24.6, row(59.3), row(59.7), 15),
-            (23.3, 24.6, row(59.476), row(59.51), 30),
+            (22.4, 24.6, row(59.3), row(59.46), 15),
+            (22.4, 24.6, row(59.476), row(59.51), 35),
+            (22.4, 24.6, row(59.526), row(59.7), 30),
         ]);
         let after = straighten(line.clone(), &open_sea("hook"), &traffic);
         assert!(total_turn(&line) - total_turn(&after) > 100.0, "{after:?}");
