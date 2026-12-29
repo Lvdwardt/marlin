@@ -1,0 +1,44 @@
+name: Route every pair
+on:
+  push:
+    branches: ['try/**']
+permissions:
+  contents: read
+jobs:
+  routes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Data
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p data/graph
+          gh release download graph-depth-16 --repo "$GITHUB_REPOSITORY" --dir data \
+            --pattern sea-graph.json.gz --pattern osm_land_simplified.geojson.json.gz --pattern land-detail.bin.gz
+          gunzip data/*.json.gz data/land-detail.bin.gz
+          mv data/sea-graph.json data/graph/
+      - name: Unit tests
+        run: cd rust && cargo test --locked
+        shell: bash
+      - name: Build
+        run: cd rust && cargo build --release --locked
+      - name: Route
+        run: |
+          ./rust/target/release/marlin serve data > server.log 2>&1 &
+          for i in $(seq 90); do curl -sf 'http://localhost:3001/route?from=0,51&to=1,51' >/dev/null && break; sleep 2; done
+          python3 probe/route_all.py probe/pairs.json.gz routes.jsonl.gz
+          grep VmHWM /proc/$(pgrep -x marlin)/status
+          grep -v '^  Multi' server.log | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: routes
+          path: routes.jsonl.gz
+          retention-days: 7
