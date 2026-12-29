@@ -2,5 +2,6 @@ rust/target/
 node_modules/
 data/routes/
 data/*.gz
+!data/ais-traffic.bin.gz
 *.log
 .DS_Store

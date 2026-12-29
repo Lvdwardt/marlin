@@ -118,7 +118,7 @@ Measured on an Apple M4 Pro with the release build and the depth-16 graph, first
 2. **Quadtree.** The world is split into cells down to depth 16. Cells that touch land keep splitting; open-ocean cells far from land are merged back into large ones. Every water cell becomes a graph node.
 3. **Graph.** Neighbouring cells are joined by edges that pass the land test. Canal waypoints, river and fjord corridors, AIS lanes and the port fixture are added as chains of nodes. The released graph has about 8.0 million nodes and 20.2 million edges, stored in CSR form.
 4. **Search.** A* with eight landmarks finds the cheapest path. An edge costs its length, more in the tightest coastal cells (the penalty), up to a quarter less where many cruise ships sailed, and 0.7 to 0.6 of its length on an AIS lane, by how busy the lane is. If that route is more than 2% and 15 km longer than a second search that ignores traffic and offshore lanes, the second one is used, so a busy lane bound elsewhere cannot pull a route the long way round.
-5. **Drawing.** Douglas-Peucker and line-of-sight passes drop the grid's stair steps where the chord stays in water, and four rounds of Chaikin smoothing round the corners without letting them touch land.
+5. **Drawing.** Douglas-Peucker and line-of-sight passes drop the grid's stair steps where the chord stays in water, and four rounds of Chaikin smoothing round the corners without letting them touch land. In between, stretches of up to 40 km that swing to both sides of a straight course are replaced by the straight line (`straighten.rs`): only where it saves at least 60° of turning, stays 4 km clear of land and runs over water more cruise ships sail than the stretch it replaces. The search has no cost for turning, so without this a route zigzags where two lanes lie a few kilometres apart.
 
 ## API
 
@@ -341,7 +341,7 @@ uv run scripts/ais_lanes.py grid ...      # writes data/.cache/ais/cells.npz
 uv run scripts/ais_traffic.py             # writes data/ais-traffic.bin.gz
 ```
 
-The graph builder prices every cell edge by the traffic at its ends and middle (`traffic.rs`): two ships count as none, 40 or more as full, on a log scale, and full traffic takes 25% off the edge's cost. Water the fleet sails is cheaper than water nobody does, so routes keep off a coast ships give a wide berth and take the offshore separation schemes and direct crossings they use. Without the file the graph is built as before.
+The graph builder prices every cell edge by the traffic at its ends and middle (`traffic.rs`): two ships count as none, 40 or more as full, on a log scale, and full traffic takes 25% off the edge's cost. Water the fleet sails is cheaper than water nobody does, so routes keep off a coast ships give a wide berth and take the offshore separation schemes and direct crossings they use. Without the file the graph is built as before. The server loads the same file to straighten kinks; without it they stay in the lines.
 
 `scripts/check_ais.py` scores routes against the traffic grid: the share of the line more than 2 km from any cell two hulls used, and the worst deviation. A pair passes at 5 km or less. With `--ais-ref` it also compares the length against a reference router.
 

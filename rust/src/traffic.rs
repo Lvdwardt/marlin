@@ -3,7 +3,6 @@
 //! makes an edge cheaper the more traffic lies along it. A route then keeps
 //! to the crossings and offshore lanes the fleet uses, even where no traced
 //! AIS lane runs (`lanes.rs`), instead of hugging the shortest coast.
-use std::collections::HashMap;
 use std::io::Read;
 
 /// File the graph builder reads, next to the land data.
@@ -21,7 +20,10 @@ pub const TRAFFIC_DISCOUNT: f64 = 0.25;
 pub struct Traffic {
     res: f64,
     cols: u64,
-    ships: HashMap<u32, u8>,
+    /// Cell ids in ascending order, and the ships that crossed each. The server
+    /// keeps the grid in memory; this takes 5 bytes a cell.
+    cells: Vec<u32>,
+    ships: Vec<u8>,
 }
 
 impl Traffic {
@@ -46,12 +48,11 @@ impl Traffic {
             return Err("ais-traffic file is truncated".into());
         }
         let (cells, counts) = ids.split_at(n * 4);
-        let ships = cells
-            .chunks_exact(4)
-            .zip(counts)
-            .map(|(c, &s)| (u32::from_le_bytes([c[0], c[1], c[2], c[3]]), s))
-            .collect();
-        Ok(Self { res, cols: (360.0 / res).round() as u64, ships })
+        let cells: Vec<u32> = cells.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        if !cells.is_sorted() {
+            return Err("ais-traffic cells are out of order".into());
+        }
+        Ok(Self { res, cols: (360.0 / res).round() as u64, cells, ships: counts.to_vec() })
     }
 
     /// Distinct ships that crossed the cell holding `p`.
@@ -65,7 +66,10 @@ impl Traffic {
             return 0;
         }
         let id = row as u64 * self.cols + col as u64;
-        u32::try_from(id).ok().and_then(|id| self.ships.get(&id).copied()).unwrap_or(0)
+        u32::try_from(id)
+            .ok()
+            .and_then(|id| self.cells.binary_search(&id).ok())
+            .map_or(0, |i| self.ships[i])
     }
 
     /// 0 for quiet water, rising on a log scale to 1 where `BUSY_SHIPS` sailed.
@@ -82,7 +86,7 @@ impl Traffic {
     }
 
     pub fn len(&self) -> usize {
-        self.ships.len()
+        self.cells.len()
     }
 }
 
@@ -95,10 +99,10 @@ fn strength(ships: u8) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn grid(cells: &[(u32, u8)]) -> Traffic {
+    pub(crate) fn grid(cells: &[(u32, u8)]) -> Traffic {
         let mut raw = MAGIC.to_vec();
         raw.extend(0.025f64.to_le_bytes());
         raw.extend((cells.len() as u32).to_le_bytes());
@@ -122,6 +126,16 @@ mod tests {
         let quiet = t.edge_factor([5.0, 5.0], [5.01, 5.0]);
         assert!((quiet - 1.0).abs() < 1e-9);
         assert!(busy < quiet && busy >= 1.0 - TRAFFIC_DISCOUNT, "{busy}");
+    }
+
+    #[test]
+    fn a_file_with_cells_out_of_order_is_refused() {
+        let mut raw = MAGIC.to_vec();
+        raw.extend(0.025f64.to_le_bytes());
+        raw.extend(2u32.to_le_bytes());
+        for cell in [9u32, 4] { raw.extend(cell.to_le_bytes()); }
+        raw.extend([1u8, 1]);
+        assert!(Traffic::parse(&raw).is_err());
     }
 
     #[test]

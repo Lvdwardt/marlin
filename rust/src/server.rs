@@ -14,6 +14,8 @@ use crate::graph::Graph;
 use crate::land::LandClassifier;
 use crate::router::{Pricing, Router as MarlinRouter, haversine_km, is_detour};
 use crate::los::{self, can_skip};
+use crate::straighten::straighten;
+use crate::traffic::Traffic;
 
 /// Coastal penalty used when a request does not set one.
 pub const DEFAULT_PENALTY: f32 = 5.0;
@@ -21,6 +23,8 @@ pub const DEFAULT_PENALTY: f32 = 5.0;
 pub struct AppState {
     pub graph: Graph,
     pub classifier: LandClassifier,
+    /// Where cruise ships sail; without it no kink is taken out of a line.
+    pub traffic: Option<Traffic>,
     pub viewer_path: String,
     pub routers: RouterPool,
     pub legs: crate::leg_cache::LegCache,
@@ -270,9 +274,11 @@ pub struct RoutedPath {
     pub nodes_explored: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn route_pipeline_with(
     graph: &Graph,
     classifier: &LandClassifier,
+    traffic: Option<&Traffic>,
     router: &mut MarlinRouter,
     scratch: &mut ChaikinScratch,
     from: [f64; 2],
@@ -294,6 +300,9 @@ fn route_pipeline_with(
             }
         }
     }
+    if let Some(traffic) = traffic {
+        los = straighten(los, classifier, traffic);
+    }
     let smoothed = chaikin_smooth_with(&los, 4, classifier, scratch);
     Some(RoutedPath {
         raw: route.path,
@@ -311,13 +320,14 @@ fn route_pipeline_with(
 pub fn route_pipeline(
     graph: &Graph,
     classifier: &LandClassifier,
+    traffic: Option<&Traffic>,
     router: &mut MarlinRouter,
     from: [f64; 2],
     to: [f64; 2],
     penalty: f32,
 ) -> Option<RoutedPath> {
     let mut scratch = ChaikinScratch::default();
-    route_pipeline_with(graph, classifier, router, &mut scratch, from, to, penalty)
+    route_pipeline_with(graph, classifier, traffic, router, &mut scratch, from, to, penalty)
 }
 
 /// Geodesic length of a polyline in km.
@@ -419,7 +429,7 @@ async fn route_handler(
     let result = tokio::task::spawn_blocking(move || {
         state.legs.get_or_route(from, to, penalty, || {
             state.routers.with_scratch(|router, scratch| {
-                route_pipeline_with(&state.graph, &state.classifier, router, scratch, from, to, penalty)
+                route_pipeline_with(&state.graph, &state.classifier, state.traffic.as_ref(), router, scratch, from, to, penalty)
             })
         })
     })
@@ -477,7 +487,7 @@ fn route_multi(state: &AppState, ports: &[[f64; 2]], penalty: f32, final_only: b
     for (i, leg) in ports.windows(2).enumerate() {
         let routed = state.legs.get_or_route(leg[0], leg[1], penalty, || {
             state.routers.with_scratch(|router, scratch| {
-                route_pipeline_with(&state.graph, &state.classifier, router, scratch, leg[0], leg[1], penalty)
+                route_pipeline_with(&state.graph, &state.classifier, state.traffic.as_ref(), router, scratch, leg[0], leg[1], penalty)
             })
         });
         let Some(mut r) = routed else { return Err(i + 1) };

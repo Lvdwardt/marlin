@@ -237,6 +237,7 @@ mod tests {
     struct World {
         graph: Graph,
         classifier: LandClassifier,
+        traffic: Option<crate::traffic::Traffic>,
         ports: Vec<Port>,
     }
 
@@ -256,7 +257,9 @@ mod tests {
             };
             let classifier = LandClassifier::load(&land).expect("land data not found");
             let ports = load_ports("tests/fixtures/ports.json").expect("ports fixture");
-            World { graph, classifier, ports }
+            let traffic = crate::traffic::Traffic::load(&format!("{}/{}", dir, crate::traffic::TRAFFIC_FILE))
+                .expect("AIS traffic");
+            World { graph, classifier, traffic, ports }
         })
     }
 
@@ -477,7 +480,7 @@ mod tests {
             let (pa, pb) = (port_named(ka), port_named(kb));
             let (a, b) = (ka.0, kb.0);
             let Some(r) = crate::server::route_pipeline(
-                &w.graph, &w.classifier, &mut router,
+                &w.graph, &w.classifier, w.traffic.as_ref(), &mut router,
                 [pa.lon, pa.lat], [pb.lon, pb.lat], 5.0,
             ) else {
                 bad.push(format!("  {} → {}: no route at all", a, b));
@@ -511,7 +514,7 @@ mod tests {
             let (pa, pb) = (port_named(ka), port_named(kb));
             let (a, b) = (ka.0, kb.0);
             let Some(r) = crate::server::route_pipeline(
-                &w.graph, &w.classifier, &mut router,
+                &w.graph, &w.classifier, w.traffic.as_ref(), &mut router,
                 [pa.lon, pa.lat], [pb.lon, pb.lat], 5.0,
             ) else { continue };
 

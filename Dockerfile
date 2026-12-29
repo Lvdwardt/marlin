@@ -38,6 +38,10 @@ COPY data/waterways.geojson /app/data/waterways.geojson
 
 COPY data/land-detail.bin /app/data/land-detail.bin
 
+# Where cruise ships sail: the server takes a kink out of a line only over water
+# they are known to use.
+COPY data/ais-traffic.bin.gz /app/data/ais-traffic.bin.gz
+
 # Build the land raster cache now: /app/data is read-only to the sea user.
 RUN /app/marlin warm /app/data
 

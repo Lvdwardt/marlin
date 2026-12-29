@@ -17,6 +17,7 @@ mod radix_heap;
 mod leg_cache;
 mod node_index;
 mod coast;
+mod straighten;
 mod traffic;
 
 use std::sync::Arc;
@@ -486,11 +487,18 @@ async fn run_server(args: &[String]) {
 
     let (graph, classifier) = load_graph_and_land(data_dir, true);
 
+    let traffic_path = format!("{}/{}", data_dir, traffic::TRAFFIC_FILE);
+    let traffic = traffic::Traffic::load(&traffic_path).expect("Failed to load AIS traffic");
+    if traffic.is_none() {
+        println!("  No AIS traffic grid at {}: kinks stay in the lines", traffic_path);
+    }
+
     let viewer_path = format!("{}/../viewer.html", data_dir);
     let node_count = graph.node_count;
     let state = Arc::new(server::AppState {
         graph,
         classifier,
+        traffic,
         viewer_path,
         routers: server::RouterPool::new(node_count, router_pool_size()),
         legs: leg_cache::LegCache::new(LEG_CACHE_POINTS),
